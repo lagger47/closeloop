@@ -2,13 +2,15 @@
 
 **Month-end reporting on autopilot.** Upload your data once. Every month after, send only the new numbers and get the full report back, already checked, explained and laid out the way your team likes it.
 
-CloseLoop works for the three reports every finance team runs each month:
+CloseLoop covers the reports every finance team runs each month, plus any Excel file you explain to it:
 
 | Report | You upload | You get |
 |---|---|---|
 | **Record to report** | Trial balance or GL export | P&L, balance sheet, KPIs, flux analysis with materiality, anomaly detection, EBITDA bridge, forecast and cash runway, commentary, close checklist |
 | **Receivables** | Open-invoice register | Aging, DSO, customer risk scores, collections forecast from each customer's payment history, bad-debt allowance |
 | **Payables** | Open-bill register | Aging, DPO, payment schedule, duplicate-bill detection |
+| **Bank reconciliation** | Bank statement + GL cash account (CSV/Excel) | Auto-matching (reference, amount + date, batched deposits, description), reconciliation statement, outstanding cheques, deposits in transit, transposition-error detection |
+| **Report Builder (any Excel file)** | Any spreadsheet, e.g. a customer aging, plus a plain-English brief ("Balance is the amount, group by Customer and Sales Rep, flag over 90 days and over credit limit") | Dashboard with KPIs, charts, breakdowns, month-on-month comparison, exceptions and commentary, rebuilt every time you upload the next month. See [docs/DEMO.md](docs/DEMO.md) |
 | **Your own report** | The report your team already makes | CloseLoop learns its layout, checks that it reconciles to the ledger, and rebuilds it every month in the same format |
 
 You don't choose a report type. CloseLoop reads the file's columns and works out what it is.
@@ -37,7 +39,7 @@ pip install -e ".[dev]"
 closeloop serve            # http://127.0.0.1:8000
 ```
 
-Click **Load the demo company**. You get three linked workspaces (close pack, receivables, payables) for a fictional SaaS company, with planted month-end surprises: an unbudgeted legal bill, a hosting cost spike, a missing audit accrual, a distressed customer and a duplicated vendor bill.
+Click **Load the demo company**. You get five linked workspaces (close pack, receivables, payables, bank reconciliation and a Report Builder customer aging) for a fictional SaaS company, with planted month-end surprises: an unbudgeted legal bill, a hosting cost spike, a missing audit accrual, a distressed customer and a duplicated vendor bill.
 
 To try your own data, run `closeloop demo --out samples` to write example input files, or drop in your own CSV/Excel. Common header names, debit/credit columns, title rows, total rows, parentheses negatives and periods in the filename are all handled.
 
@@ -74,7 +76,7 @@ Model output is always checked against the numbers. If it fails the check, the v
 ## Engineering
 
 - **Stack:** Python 3.10+, FastAPI, pandas, openpyxl and SQLite. The frontend is dependency-free JavaScript with hand-built SVG charts, so there is no build step.
-- **Tests:** 200 tests with 95% branch coverage, including a Playwright end-to-end walkthrough (`pytest -m e2e`).
+- **Tests:** 380+ tests, including a Playwright end-to-end walkthrough (`pytest -m e2e`).
 - **CI:** ruff and pytest on Python 3.10–3.13 (`.github/workflows/ci.yml`).
 - **Safety:** the formula language uses a whitelisted AST evaluator (no `eval`). User text is HTML-escaped in exports, and uploads are limited in size.
 
