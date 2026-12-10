@@ -18,14 +18,15 @@
 <body>
   <div class="app" id="app">
     <aside class="sidebar">
-      <div class="brand">
+      <a class="brand" href="#/home" id="brand-home" title="All reports">
         <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M22 11a7 7 0 1 0 0 10" stroke="var(--surface)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="22" cy="11" r="2.2" fill="var(--accent)"/></svg>
         <div>
           <div class="brand-name">CloseLoop</div>
           <div class="brand-tag">Month-end, on autopilot</div>
         </div>
-      </div>
+      </a>
 
+      <a class="ws-item home-link" href="#/home" id="nav-home"><b>⌂ Command centre</b><small>Every report at a glance</small></a>
       <div class="side-label">Workspaces</div>
       <nav id="ws-list" class="ws-list" aria-label="Workspaces"></nav>
       <div class="side-actions">
@@ -42,6 +43,9 @@
     </aside>
 
     <main class="main" id="main">
+      <!-- portfolio home -->
+      <section id="view-home" hidden></section>
+
       <!-- welcome / empty state -->
       <section id="view-welcome" class="welcome" hidden>
         <div class="welcome-inner">
@@ -49,8 +53,15 @@
           <h1>Your month-end pack, built from one file.</h1>
           <p class="lede">Drop in a trial balance once. Every month after, send the new numbers and get the full report: P&amp;L, variances, anomalies, commentary and a close-readiness score.</p>
           <div class="welcome-cta">
-            <button class="btn btn-primary btn-lg" id="btn-demo-hero">Explore the demo company</button>
+            <button class="btn btn-primary btn-lg" id="btn-demo-hero">Load the demo company</button>
             <button class="btn btn-lg" id="btn-new-hero">Start with my own data</button>
+          </div>
+          <p class="muted" style="margin-top:14px;font-size:13px">The demo loads three reports: a month-end close pack (trial balance), receivables aging and payables aging.</p>
+          <div class="modules">
+            <div><b>Record to report</b><span>Trial balance or GL → P&amp;L, balance sheet, flux, anomalies, EBITDA bridge</span></div>
+            <div><b>Receivables</b><span>Invoice register → aging, DSO, customer risk, collections forecast, bad-debt allowance</span></div>
+            <div><b>Payables</b><span>Bill register → aging, DPO, payment schedule, duplicate-bill detection</span></div>
+            <div><b>Your own report</b><span>Upload the report your team already makes; CloseLoop learns it and refreshes it monthly</span></div>
           </div>
           <ol class="steps">
             <li><b>Upload</b><span>CSV or Excel, any layout. Columns, period and sign convention are detected for you.</span></li>
@@ -88,6 +99,7 @@
             </div>
           </div>
           <div class="topbar-actions">
+            <button class="btn btn-ask" id="btn-ask" title="Ask your data (/)"><span class="spark-ico" aria-hidden="true">✦</span> Ask</button>
             <label class="btn" title="Upload new month (U)">
               <input type="file" id="file-upload" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
@@ -104,31 +116,29 @@
           </div>
         </header>
 
-        <nav class="tabs" role="tablist" id="tabs">
-          <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
-          <button role="tab" data-tab="pnl">P&amp;L</button>
-          <button role="tab" data-tab="flux">Variances <span class="count" id="cnt-flux"></span></button>
-          <button role="tab" data-tab="anomalies">Anomalies <span class="count" id="cnt-anom"></span></button>
-          <button role="tab" data-tab="accounts">Accounts</button>
-          <button role="tab" data-tab="controls">Close &amp; controls</button>
-          <button role="tab" data-tab="enhance">Enhance</button>
-          <button role="tab" data-tab="history">History</button>
-          <span class="tab-ink" id="tab-ink" aria-hidden="true"></span>
-        </nav>
-
-        <div class="panels" id="panels">
-          <div class="panel" data-panel="overview" id="p-overview"></div>
-          <div class="panel" data-panel="pnl" id="p-pnl" hidden></div>
-          <div class="panel" data-panel="flux" id="p-flux" hidden></div>
-          <div class="panel" data-panel="anomalies" id="p-anomalies" hidden></div>
-          <div class="panel" data-panel="accounts" id="p-accounts" hidden></div>
-          <div class="panel" data-panel="controls" id="p-controls" hidden></div>
-          <div class="panel" data-panel="enhance" id="p-enhance" hidden></div>
-          <div class="panel" data-panel="history" id="p-history" hidden></div>
-        </div>
+        <nav class="tabs" role="tablist" id="tabs"></nav>
+        <div class="panel" id="panel"></div>
       </section>
     </main>
   </div>
+
+  <aside class="chat" id="chat" aria-label="Ask your data" hidden>
+    <header class="chat-head">
+      <div><b>Ask your data</b><div class="muted" id="chat-source" style="font-size:12px">Answers computed from your numbers</div></div>
+      <button class="icon-btn" id="chat-close" aria-label="Close">✕</button>
+    </header>
+    <div class="chat-log" id="chat-log" aria-live="polite"></div>
+    <form class="chat-form" id="chat-form">
+      <input id="chat-input" autocomplete="off" placeholder="e.g. Why did EBITDA change?" aria-label="Question" maxlength="1000">
+      <button class="btn btn-primary" aria-label="Send">↑</button>
+    </form>
+  </aside>
+
+  <dialog class="modal modal-wide" id="modal-memo">
+    <div class="memo-head"><div><h2>Detailed memo</h2><p class="muted" id="memo-source"></p></div>
+      <div class="modal-actions"><button class="btn btn-sm" id="memo-copy">Copy</button><button class="btn btn-sm" id="memo-dl">Download .md</button><button class="icon-btn" id="memo-close" aria-label="Close">✕</button></div></div>
+    <article class="memo" id="memo-body"></article>
+  </dialog>
 
   <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to load this month</div></div>
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
@@ -144,6 +154,12 @@
       <h2>New workspace</h2>
       <p class="muted">A workspace is your reusable report template: it remembers history, mappings, KPIs and commentary.</p>
       <label class="field"><span>Company or entity name</span><input name="name" required maxlength="120" placeholder="e.g. Acme Ltd – UK entity"></label>
+      <fieldset class="kind-pick"><legend>Report type</legend>
+        <label><input type="radio" name="kind" value="" checked><span><b>Detect from my file</b><small>Recommended</small></span></label>
+        <label><input type="radio" name="kind" value="ledger"><span><b>Month-end close</b><small>Trial balance / GL</small></span></label>
+        <label><input type="radio" name="kind" value="ar"><span><b>Receivables</b><small>Invoices &amp; customers</small></span></label>
+        <label><input type="radio" name="kind" value="ap"><span><b>Payables</b><small>Bills &amp; vendors</small></span></label>
+      </fieldset>
       <div class="modal-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary">Create</button></div>
     </form>
   </dialog>

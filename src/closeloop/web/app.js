@@ -32,6 +32,8 @@ const bps = (v) => (v === null || v === undefined ? "–" : (v > 0 ? "+" : v < 0
 function fmtVal(v, f, opts = {}) {
   if (f === "pct") return opts.delta ? bps(v) : pct(v);
   if (f === "ratio") return v === null || v === undefined ? "–" : (opts.delta && v > 0 ? "+" : "") + v.toFixed(2);
+  if (f === "days") return v === null || v === undefined ? "–" : (opts.delta && v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(opts.delta ? 1 : 0) + (opts.compact ? "d" : " days");
+  if (f === "count") return v === null || v === undefined ? "–" : (opts.delta && v > 0 ? "+" : "") + Math.round(v).toLocaleString("en-US");
   if (f === "number") return v === null || v === undefined ? "–" : (opts.delta && v > 0 ? "+" : "") + v.toLocaleString("en-US", { maximumFractionDigits: 2 });
   return money(v, { compact: opts.compact, signed: opts.delta });
 }
@@ -99,8 +101,9 @@ function spark(values, { w = 96, h = 26, color = "var(--muted)" } = {}) {
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>${v[li] !== null ? `<circle cx="${xs(li)}" cy="${ys(v[li])}" r="2.5" fill="var(--ink)"/>` : ""}</svg>`;
 }
 
-function lineChart(el, { labels, series }) {
-  const W = 640, H = 250, m = { l: 58, r: 14, t: 12, b: 28 };
+function lineChart(el, { labels, series, format = "money", highlight = null }) {
+  const fv = (v, o = {}) => fmtVal(v, format, o);
+  const W = Math.max(320, Math.min(900, Math.round(el.clientWidth || 640))), H = W < 520 ? 200 : 250, m = { l: 58, r: 14, t: 12, b: 28 };
   const all = series.flatMap((s) => s.values).filter((v) => v !== null && v !== undefined);
   if (!all.length) { el.innerHTML = '<p class="muted">Not enough history yet.</p>'; return; }
   const ticks = niceTicks(Math.min(0, ...all), Math.max(...all));
@@ -108,9 +111,10 @@ function lineChart(el, { labels, series }) {
   const x = (i) => m.l + (labels.length === 1 ? (W - m.l - m.r) / 2 : (i * (W - m.l - m.r)) / (labels.length - 1));
   const y = (v) => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Trend chart of ${series.map((s) => s.label).join(", ")}"><g class="grid">`;
-  ticks.forEach((t) => { svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}" class="${t === 0 ? "base" : ""}"/><text x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end">${money(t, { compact: true })}</text>`; });
+  ticks.forEach((t) => { svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}" class="${t === 0 ? "base" : ""}"/><text x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end">${fv(t, { compact: true })}</text>`; });
   svg += "</g>";
-  const every = Math.ceil(labels.length / 7);
+  if (highlight !== null && highlight !== undefined) svg += `<line x1="${x(highlight)}" x2="${x(highlight)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--accent)" stroke-width="1.5"/>`;
+  const every = Math.ceil(labels.length / (W < 520 ? 5 : 7));
   labels.forEach((l, i) => { if (i % every === 0 || i === labels.length - 1) svg += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(l)}</text>`; });
   series.forEach((s) => {
     let d = ""; s.values.forEach((v, i) => { if (v !== null && v !== undefined) d += (d ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); });
@@ -129,7 +133,7 @@ function lineChart(el, { labels, series }) {
     const i = Math.max(0, Math.min(labels.length - 1, Math.round(((px - m.l) / (W - m.l - m.r)) * (labels.length - 1))));
     xh.setAttribute("x1", x(i)); xh.setAttribute("x2", x(i)); xh.setAttribute("visibility", "visible");
     dots.innerHTML = series.map((s) => (s.values[i] === null ? "" : `<circle cx="${x(i)}" cy="${y(s.values[i])}" r="4.5" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`)).join("");
-    showTip(`<b>${esc(labels[i])}</b>` + series.map((s) => `<div class="tt-row"><span><span class="sw" style="background:${s.color}"></span>${esc(s.label)}</span><b>${money(s.values[i])}</b></div>`).join(""), e.clientX, e.clientY);
+    showTip(`<b>${esc(labels[i])}</b>` + series.map((s) => `<div class="tt-row"><span><span class="sw" style="background:${s.color}"></span>${esc(s.label)}</span><b>${fv(s.values[i])}</b></div>`).join(""), e.clientX, e.clientY);
   });
   $(".hit", el).addEventListener("mouseleave", () => { xh.setAttribute("visibility", "hidden"); dots.innerHTML = ""; hideTip(); });
 }
@@ -184,7 +188,17 @@ function ring(score, size = 92) {
 }
 
 /* ------------------------------------------------------------------ navigation */
+const TAB_SETS = {
+  ledger: [["overview", "Overview"], ["pnl", "P&L"], ["flux", "Variances"], ["anomalies", "Anomalies"], ["accounts", "Accounts"],
+    ["myreport", "My report"], ["controls", "Close & controls"], ["enhance", "Enhance"], ["history", "History"]],
+  ar: [["overview", "Overview"], ["aging", "Aging"], ["parties", "Customers"], ["items", "Open items"], ["controls", "Close & controls"], ["history", "History"]],
+  ap: [["overview", "Overview"], ["aging", "Aging"], ["parties", "Vendors"], ["items", "Open items"], ["controls", "Close & controls"], ["history", "History"]],
+};
+const kindOf = () => (state.report && state.report.kind) || (state.ws && state.ws.kind) || "ledger";
+const KIND_LABEL = { ledger: "Month-end close", ar: "Receivables", ap: "Payables" };
+
 function setHash() {
+  if (state.view === "home") { history.replaceState(null, "", "#/home"); return; }
   if (!state.ws) { history.replaceState(null, "", "#"); return; }
   history.replaceState(null, "", `#/ws/${state.ws.id}/${state.period || ""}/${state.tab}`);
 }
@@ -194,7 +208,10 @@ function parseHash() {
 }
 
 function showView(name) {
-  ["welcome", "empty", "report"].forEach((v) => { $("#view-" + v).hidden = v !== name; });
+  state.view = name;
+  ["home", "welcome", "empty", "report"].forEach((v) => { $("#view-" + v).hidden = v !== name; });
+  $("#nav-home").setAttribute("aria-current", name === "home");
+  if (name !== "report") closeChat();
 }
 
 async function loadWorkspaces() {
@@ -205,9 +222,9 @@ async function loadWorkspaces() {
 function renderSidebar() {
   $("#ws-list").innerHTML = state.workspaces.map((w) => `
     <button class="ws-item" data-id="${w.id}" aria-current="${state.ws && state.ws.id === w.id}">
-      <b>${esc(w.name)}</b><small>${w.n_periods ? `${w.n_periods} month${w.n_periods > 1 ? "s" : ""} · latest ${periodLabel(w.latest_period)}` : "No data yet"}</small>
+      <b>${esc(w.name)}</b><small>${w.kind ? `<span class="kind-dot k-${w.kind}"></span>${KIND_LABEL[w.kind]} · ` : ""}${w.n_periods ? `${w.n_periods} month${w.n_periods > 1 ? "s" : ""} · ${periodLabel(w.latest_period)}` : "No data yet"}</small>
     </button>`).join("") || '<p class="muted" style="padding:0 10px;font-size:12.5px">No workspaces yet.</p>';
-  $$(".ws-item").forEach((b) => b.addEventListener("click", () => openWorkspace(b.dataset.id)));
+  $$("#ws-list .ws-item").forEach((b) => b.addEventListener("click", () => openWorkspace(b.dataset.id)));
 }
 
 async function openWorkspace(id, period = null, tab = null) {
@@ -221,14 +238,17 @@ async function openWorkspace(id, period = null, tab = null) {
 }
 
 async function loadReport(period, { quiet = false } = {}) {
-  if (!quiet) { showView("report"); $("#p-" + state.tab).innerHTML = skeleton(); }
+  if (!quiet) { showView("report"); $("#panel").innerHTML = skeleton(); }
   try {
     state.report = await api(`/api/workspaces/${state.ws.id}/report?period=${encodeURIComponent(period)}`);
   } catch (e) {
     if (period !== state.ws.latest_period) return loadReport(state.ws.latest_period, { quiet });
     toast("Could not build report", e.message, "err"); return;
   }
+  if (state.period !== state.report.period || $("#chat-log").dataset.ws !== state.ws.id) { $("#chat-log").innerHTML = ""; $("#chat-log").dataset.ws = state.ws.id; if (!$("#chat").hidden) chatWelcome(); }
   state.period = state.report.period;
+  if (!TAB_SETS[kindOf()].some(([t]) => t === state.tab)) state.tab = "overview";
+  renderTabs();
   renderChrome();
   if (!quiet) renderTab();
   setHash();
@@ -245,21 +265,29 @@ function renderChrome() {
   const i = r.periods.indexOf(r.period);
   $("#prev-period").disabled = i <= 0;
   $("#next-period").disabled = i >= r.periods.length - 1;
-  const open = r.flux.total - r.flux.explained;
-  $("#cnt-flux").textContent = r.flux.total ? (open ? open : "✓") : "";
-  $("#cnt-flux").className = "count" + (open ? " alert" : "");
-  const unrev = r.anomalies.filter((a) => !a.note.text).length;
-  $("#cnt-anom").textContent = r.anomalies.length ? (unrev || "✓") : "";
-  $("#cnt-anom").className = "count" + (unrev ? " alert" : "");
+  const setCount = (id, total, open) => { const el = $(id); if (!el) return; el.textContent = total ? (open || "✓") : ""; el.className = "count" + (open ? " alert" : ""); };
+  if (r.kind === "ar" || r.kind === "ap") {
+    const hr = r.counterparties.filter((p) => p.risk_level === "high");
+    setCount("#cnt-parties", hr.length, hr.filter((p) => !p.note.text).length);
+    setCount("#cnt-items", r.duplicates.length, r.duplicates.length);
+  } else {
+    setCount("#cnt-flux", r.flux.total, r.flux.total - r.flux.explained);
+    setCount("#cnt-anom", r.anomalies.length, r.anomalies.filter((a) => !a.note.text).length);
+  }
   $("#exp-xlsx").href = `/api/workspaces/${state.ws.id}/export.xlsx?period=${r.period}`;
   $("#exp-html").href = `/api/workspaces/${state.ws.id}/export.html?period=${r.period}`;
 }
 
+function renderTabs() {
+  const counts = { flux: "cnt-flux", anomalies: "cnt-anom", parties: "cnt-parties", items: "cnt-items" };
+  const kind = kindOf();
+  const html = TAB_SETS[kind].map(([t, l]) => `<button role="tab" data-tab="${t}" aria-selected="${t === state.tab}">${esc(l)}${counts[t] ? ` <span class="count" id="${counts[t]}"></span>` : ""}</button>`).join("") + '<span class="tab-ink" id="tab-ink" aria-hidden="true"></span>';
+  const nav = $("#tabs");
+  if (nav.dataset.kind !== kind) { nav.innerHTML = html; nav.dataset.kind = kind; $$("#tabs [role=tab]").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab))); }
+}
+
 function selectTab(tab) {
   state.tab = tab;
-  $$("#tabs [role=tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
-  $$(".panel").forEach((p) => (p.hidden = p.dataset.panel !== tab));
-  moveInk();
   renderTab();
   setHash();
 }
@@ -272,10 +300,15 @@ function moveInk() {
 
 function renderTab() {
   if (!state.report) return;
-  const fn = { overview: renderOverview, pnl: renderPnl, flux: renderFlux, anomalies: renderAnomalies, accounts: renderAccounts, controls: renderControls, enhance: renderEnhance, history: renderHistory }[state.tab];
+  const sub = state.report.kind === "ar" || state.report.kind === "ap";
+  const fns = sub
+    ? { overview: renderSubOverview, aging: renderAging, parties: renderParties, items: renderItems, controls: renderSubControls, history: renderHistory }
+    : { overview: renderOverview, pnl: renderPnl, flux: renderFlux, anomalies: renderAnomalies, accounts: renderAccounts, myreport: renderMyReport, controls: renderControls, enhance: renderEnhance, history: renderHistory };
+  const fn = fns[state.tab] || fns.overview;
   $$("#tabs [role=tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === state.tab));
-  $$(".panel").forEach((p) => (p.hidden = p.dataset.panel !== state.tab));
-  fn($("#p-" + state.tab));
+  const panel = $("#panel");
+  panel.style.animation = "none"; void panel.offsetWidth; panel.style.animation = "";
+  fn(panel);
   requestAnimationFrame(moveInk);
 }
 
@@ -314,7 +347,7 @@ function renderOverview(el) {
           <div class="bars">${sc.components.map((x) => `<div class="bar-row"><span>${esc(x.label)}</span><span class="muted num">${Math.round(x.score * 100)}% · ${x.weight} pts</span><div class="track"><div class="fill" style="width:${x.score * 100}%"></div></div></div>`).join("")}</div>
         </div>
         <div class="card">
-          <div class="card-head"><div><h3>Commentary</h3><p class="sub">Drafted from the numbers. Every line traces to a figure.</p></div><button class="btn btn-sm" id="copy-nar">Copy</button></div>
+          <div class="card-head"><div><h3>Commentary</h3><p class="sub">Drafted from the numbers. Every line traces to a figure.</p></div><div style="display:flex;gap:6px"><button class="btn btn-sm" id="copy-nar">Copy</button><button class="btn btn-sm btn-primary" id="open-memo">Detailed memo</button></div></div>
           <ul class="narrative">${r.narrative.bullets.map((b) => `<li class="${b.tone}">${esc(b.text)}</li>`).join("")}</ul>
         </div>
         <div class="card"><h3>${esc(fc.period_label)} outlook</h3><p class="sub">${fc.lines.length ? `Linear trend over the last ${fc.basis_months} months, with the 3-month run rate for comparison` : esc(fc.note || "")}</p>
@@ -336,6 +369,7 @@ function renderOverview(el) {
   waterfall($("#ch-bridge"), r.bridge);
   $("#copy-nar").addEventListener("click", copyNarrative);
   $$("[data-goto]", el).forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.goto)));
+  $("#open-memo", el)?.addEventListener("click", openMemo);
 }
 
 async function copyNarrative() {
@@ -613,6 +647,324 @@ async function renderHistory(el) {
   });
 }
 
+
+/* ------------------------------------------------------------------ horizontal bar chart (chat, aging, forecast) */
+function barChart(el, { labels, series, format = "money", diverging = false, title = "" }) {
+  const vals = series[0].values.map((v) => v ?? 0);
+  const n = labels.length;
+  if (!n) { el.innerHTML = ""; return; }
+  const W = Math.max(300, Math.min(760, Math.round(el.clientWidth || 560))), rowH = 26;
+  const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = hi - lo || 1;
+  const m = { l: Math.min(150, Math.round(W * 0.34)), r: hi > 0 ? 64 : 8, t: 6, b: 6 }, H = m.t + m.b + n * rowH;
+  const padNeg = lo < 0 ? 58 : 0;
+  const x = (v) => m.l + padNeg + ((v - lo) / span) * (W - m.l - padNeg - m.r);
+  const maxCh = Math.floor((m.l - 12) / 6.4);
+  const trunc = (t) => (t.length > maxCh ? t.slice(0, maxCh - 1) + "…" : t);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title || series[0].label)}">`;
+  svg += `<line x1="${x(0)}" x2="${x(0)}" y1="${m.t - 2}" y2="${H - m.b + 2}" stroke="var(--axis)"/>`;
+  vals.forEach((v, i) => {
+    const y0 = m.t + i * rowH + 4, h = rowH - 8;
+    const a = x(Math.min(0, v)), w = Math.max(2, Math.abs(x(v) - x(0)));
+    const fill = diverging ? (v >= 0 ? "var(--div-pos)" : "var(--div-neg)") : "var(--s1)";
+    svg += `<text x="${m.l - 10}" y="${y0 + h / 2 + 4}" text-anchor="end" class="bl">${esc(trunc(String(labels[i])))}</text>`;
+    svg += `<rect class="hb" data-i="${i}" x="${a}" y="${y0}" width="${w}" height="${h}" rx="3" fill="${fill}"/>`;
+    const lx = v >= 0 ? x(0) + w + 6 : x(0) + 6;
+    svg += `<text x="${v >= 0 ? lx : x(v) - 6}" y="${y0 + h / 2 + 4}" text-anchor="${v >= 0 ? "start" : "end"}" class="lbl">${fmtVal(v, format, { compact: true, delta: diverging })}</text>`;
+  });
+  svg += "</svg>";
+  el.innerHTML = `<div class="chart hchart">${svg}</div>`;
+  $$(".hb", el).forEach((r) => {
+    r.addEventListener("mousemove", (e) => { const i = +r.dataset.i; showTip(`<b>${esc(labels[i])}</b><div>${fmtVal(vals[i], format, { delta: diverging })}</div>`, e.clientX, e.clientY); });
+    r.addEventListener("mouseleave", hideTip);
+  });
+}
+
+function drawChartSpec(el, spec) {
+  if (!spec) return;
+  if (spec.type === "line") lineChart(el, spec);
+  else barChart(el, spec);
+}
+
+/* ------------------------------------------------------------------ receivables / payables */
+const BUCKET_TONE = { current: "var(--seq-1)", d1_30: "var(--seq-2)", d31_60: "var(--seq-3)", d61_90: "var(--seq-4)", d90p: "var(--seq-5)" };
+const riskChip = (lvl, score) => `<span class="risk r-${lvl}">${{ high: "▲ High", medium: "● Medium", low: "○ Low" }[lvl]}${score !== undefined ? ` · ${score}` : ""}</span>`;
+
+function agingBar(aging) {
+  const tot = aging.reduce((a, b) => a + b.amount, 0) || 1;
+  return `<div class="aging-bar" role="img" aria-label="Aging split">${aging.filter((a) => a.amount > 0).map((a) => `<span style="flex:${a.amount / tot};background:${BUCKET_TONE[a.key]}" title="${esc(a.label)}: ${money(a.amount)}"></span>`).join("")}</div>
+    <div class="legend aging-legend">${aging.map((a) => `<span><i class="sq" style="background:${BUCKET_TONE[a.key]}"></i>${esc(a.label)} <b class="num">${money(a.amount, { compact: true })}</b> <span class="muted">${pct(a.share)}</span></span>`).join("")}</div>`;
+}
+
+function subKpis(r) {
+  return `<div class="kpis">${r.kpis.map((k) => {
+    const d = k.delta, dfmt = k.format === "pct" ? bps(d) : k.format === "money" && k.delta_pct !== null && k.delta_pct !== undefined ? pct(k.delta_pct, true) : fmtVal(d, k.format, { delta: true, compact: true });
+    const t = tone(d, k.polarity);
+    return `<div class="kpi"><div class="kpi-label">${esc(k.label)}</div><div class="kpi-value">${fmtVal(k.value, k.format, { compact: true })}</div>
+      <div class="kpi-foot">${d === null || d === undefined ? '<span class="muted">–</span>' : `<span class="delta ${t}">${arrow(d)} ${dfmt}</span>`}${k.spark ? spark(k.spark) : ""}</div>
+      <div class="delta-ctx">${r.comparatives.prior_label ? "vs " + esc(r.comparatives.prior_label) : "&nbsp;"}</div></div>`;
+  }).join("")}</div>`;
+}
+
+function narrativeCard(r) {
+  return `<div class="card"><div class="card-head"><div><h3>Commentary</h3><p class="sub">Drafted from the numbers. Every line traces to a figure.</p></div><div style="display:flex;gap:6px"><button class="btn btn-sm" id="copy-nar">Copy</button><button class="btn btn-sm btn-primary" id="open-memo">Detailed memo</button></div></div>
+    <p class="headline">${esc(r.narrative.headline)}</p>
+    <ul class="narrative">${r.narrative.bullets.map((b) => `<li class="${b.tone}">${esc(b.text)}</li>`).join("")}</ul></div>`;
+}
+
+function renderSubOverview(el) {
+  const r = state.report, v = r.vocab, sc = r.score, tr = r.trend;
+  const hr = r.counterparties.filter((p) => p.risk_level !== "low").slice(0, 5);
+  el.innerHTML = `${subKpis(r)}
+    <div class="grid-2">
+      <div class="stack">
+        <div class="card"><div class="card-head"><div><h3>Aging</h3><p class="sub">${esc(v.total)} as of ${esc(r.as_of)}</p></div><button class="btn btn-sm" data-goto="aging">Details</button></div>${agingBar(r.aging)}</div>
+        <div class="card"><div class="card-head"><div><h3>${esc(v.total)} &amp; overdue</h3><p class="sub">Month-end balances</p></div></div><div id="sub-trend"></div></div>
+        <div class="card"><div class="card-head"><div><h3>Expected ${esc(v.flow)}</h3><p class="sub">Next four weeks, based on ${esc(r.forecast.basis)}</p></div></div><div id="sub-fc"></div></div>
+      </div>
+      <div class="stack">
+        <div class="card"><div class="score-wrap">${ring(sc.value)}<div><div class="score-grade">${esc(sc.grade)}</div><div class="muted" style="font-size:12.5px">Close confidence for ${esc(r.period_label)}</div>
+          </div></div><div class="bars">${sc.components.map((c) => `<div class="bar-row"><span>${esc(c.label)}</span><span class="muted num">${Math.round(c.score * c.weight)}/${c.weight}</span><div class="track"><div class="fill" style="width:${Math.round(c.score * 100)}%"></div></div></div>`).join("")}</div></div>
+        ${narrativeCard(r)}
+        <div class="card"><div class="card-head"><div><h3>Needs attention</h3><p class="sub">${esc(v.parties)} with elevated risk</p></div><button class="btn btn-sm" data-goto="parties">All ${esc(v.parties.toLowerCase())}</button></div>
+          <ul class="attn">${hr.map((p) => `<li><div><b>${esc(p.name)}</b><div class="muted">${money(p.overdue)} overdue · oldest ${p.max_days} days</div></div>${riskChip(p.risk_level, p.risk)}</li>`).join("") || '<li class="muted">No elevated-risk ' + esc(v.parties.toLowerCase()) + ".</li>"}
+          ${r.duplicates.length ? `<li><div><b>${r.duplicates.length} possible duplicate ${v.doc.toLowerCase()}${r.duplicates.length > 1 ? "s" : ""}</b><div class="muted">${money(r.duplicates.reduce((a, d) => a + d.amount, 0))} at risk of double payment</div></div><button class="btn btn-sm" data-goto="items">Review</button></li>` : ""}</ul></div>
+      </div>
+    </div>`;
+  lineChart($("#sub-trend", el), { labels: tr.labels, series: [{ label: v.total, values: tr.series.open, color: "var(--s1)" }, { label: "Overdue", values: tr.series.overdue, color: "var(--s2)" }] });
+  barChart($("#sub-fc", el), { labels: [...r.forecast.weeks.map((w) => `${w.label} · ${w.start.slice(5)}`), "Later"], series: [{ label: "Amount", values: [...r.forecast.weeks.map((w) => w.amount), r.forecast.later] }], format: "money", title: "Expected " + v.flow });
+  bindOverviewActions(el);
+}
+
+function bindOverviewActions(el) {
+  $$("[data-goto]", el).forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.goto)));
+  $("#copy-nar", el)?.addEventListener("click", copyNarrative);
+  $("#open-memo", el)?.addEventListener("click", openMemo);
+}
+
+function renderAging(el) {
+  const r = state.report, v = r.vocab, al = r.allowance;
+  el.innerHTML = `<div class="grid-2e">
+    <div class="stack">
+      <div class="card"><h3>Aging buckets</h3><p class="sub">Open balance by days past due</p>${agingBar(r.aging)}<div id="aging-bars" style="margin-top:14px"></div></div>
+      <div class="card"><h3>${esc(v.days_long)}</h3><p class="sub">${esc(v.days)} on a 90-day count-back, by month-end</p><div id="days-trend"></div></div>
+    </div>
+    <div class="stack">
+      ${r.kind === "ar" ? `<div class="card"><h3>Bad-debt allowance</h3><p class="sub">Standard aging matrix · ${pct(al.pct_of_ar)} of receivables</p>
+        <div class="table-wrap" style="box-shadow:none"><table class="t"><thead><tr><th>Bucket</th><th>Balance</th><th>Rate</th><th>Reserve</th></tr></thead><tbody>
+        ${al.rows.map((x) => `<tr><td>${esc(x.label)}</td><td>${money(x.balance)}</td><td>${pct(x.rate)}</td><td>${money(x.reserve)}</td></tr>`).join("")}
+        <tr class="tot"><td>Total</td><td>${money(al.rows.reduce((a, b) => a + b.balance, 0))}</td><td></td><td>${money(al.total)}</td></tr></tbody></table></div></div>` : ""}
+      <div class="card"><h3>Expected ${esc(v.flow)}</h3><p class="sub">Weekly, based on ${esc(r.forecast.basis)}</p>
+        <div class="table-wrap" style="box-shadow:none"><table class="t"><thead><tr><th>Week</th><th>Starting</th><th>Amount</th></tr></thead><tbody>
+        ${r.forecast.weeks.map((w) => `<tr><td>${esc(w.label)}</td><td class="muted">${esc(w.start)}</td><td>${money(w.amount)}</td></tr>`).join("")}<tr><td>Later</td><td></td><td>${money(r.forecast.later)}</td></tr></tbody></table></div></div>
+    </div></div>`;
+  barChart($("#aging-bars", el), { labels: r.aging.map((a) => a.label), series: [{ label: "Open", values: r.aging.map((a) => a.amount) }], title: "Aging" });
+  lineChart($("#days-trend", el), { labels: r.trend.labels, series: [{ label: v.days, values: r.trend.series.days, color: "var(--s1)" }], format: "days" });
+}
+
+function renderParties(el) {
+  const r = state.report, v = r.vocab, q = (state.partyQuery || "").toLowerCase();
+  const rows = r.counterparties.filter((p) => !q || p.name.toLowerCase().includes(q));
+  const cols = ["current", "d1_30", "d31_60", "d61_90", "d90p"];
+  el.innerHTML = `<div class="toolbar"><input class="search" id="party-q" placeholder="Search ${esc(v.parties.toLowerCase())}…" value="${esc(state.partyQuery || "")}"><span class="muted">${rows.length} of ${r.counterparties.length}</span></div>
+    <div class="table-wrap"><table class="t"><thead><tr><th>${esc(v.party)}</th><th>Risk</th><th>Open</th>${r.aging.map((a) => `<th>${esc(a.label)}</th>`).join("")}<th>Avg days late</th><th>Share</th></tr></thead><tbody>
+    ${rows.map((p) => `<tr class="${p.risk_level === "high" ? "flag" : ""}"><td class="lft"><b>${esc(p.name)}</b><div class="muted" style="font-size:11.5px">${p.items} open · oldest ${p.max_days} days</div></td><td>${riskChip(p.risk_level, p.risk)}</td><td>${money(p.open)}</td>
+      ${cols.map((c) => `<td class="${p.buckets[c] ? "" : "muted"}">${p.buckets[c] ? money(p.buckets[c], { compact: true }) : "–"}</td>`).join("")}
+      <td>${p.avg_days_late === null || p.avg_days_late === undefined ? "–" : p.avg_days_late.toFixed(1)}</td><td>${pct(p.share)}</td></tr>
+      ${p.risk_level !== "low" ? `<tr class="note-row"><td colspan="${cols.length + 5}">${noteBox({ code: p.name, note: p.note }, p.risk_level === "high" ? "Action plan: e.g. call AP contact, hold shipments, escalate…" : "Optional note")}</td></tr>` : ""}`).join("")}
+    </tbody></table></div>`;
+  const inp = $("#party-q", el);
+  inp.addEventListener("input", debounce(() => { state.partyQuery = inp.value; renderParties(el); const n = $("#party-q", el); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 150));
+  bindNotes(el);
+}
+
+function renderItems(el) {
+  const r = state.report, v = r.vocab;
+  el.innerHTML = `<div class="stack">
+    ${r.duplicates.length || r.kind === "ap" ? `<div class="card"><h3>Possible duplicate ${esc(v.doc.toLowerCase())}s</h3><p class="sub">Same vendor with a matching document number, or same amount within a few days</p>
+      ${r.duplicates.length ? `<div class="items" style="margin-top:12px">${r.duplicates.map((d) => `<article class="item ${d.note && d.note.text ? "done" : ""}"><div><div class="item-title"><b>${esc(d.counterparty)}</b><span class="num" style="margin-left:auto;font-weight:640">${money(d.amount)}</span></div><div class="chips"><span class="chip warn">! ${esc(d.reason)}</span></div><div class="muted" style="margin-top:8px;font-size:13px">${d.docs.map((x) => `<code>${esc(x)}</code>`).join(" and ")} · dated ${d.dates.map(esc).join(", ")}</div></div>${noteBox({ code: "dup:" + d.id, note: d.note || {} }, "Resolution: e.g. confirmed duplicate, voided B1144, vendor credit requested")}</article>`).join("")}</div>` : '<div class="empty-state"><b>No duplicates found</b>Every open bill has a unique number and amount.</div>'}</div>` : ""}
+    <div class="card"><h3>Overdue ${esc(v.doc.toLowerCase())}s</h3><p class="sub">Past due as of ${esc(r.as_of)}, oldest first</p>
+    <div class="table-wrap" style="box-shadow:none"><table class="t"><thead><tr><th>${esc(v.party)}</th><th>${esc(v.doc)}</th><th>Date</th><th>Due</th><th>Days past due</th><th>Open</th></tr></thead><tbody>
+    ${r.items.map((i) => `<tr><td class="lft">${esc(i.counterparty)}</td><td class="lft mono">${esc(i.doc_no)}</td><td class="muted">${esc(i.doc_date)}</td><td class="muted">${esc(i.due_date)}</td><td><span class="dpd ${i.bucket}">${i.days_past_due}</span></td><td>${money(i.open)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Nothing overdue.</td></tr>'}
+    </tbody></table></div></div></div>`;
+  bindNotes(el);
+}
+
+function renderSubControls(el) { renderControls(el); }
+
+/* ------------------------------------------------------------------ my report (bring your own template) */
+const BIND_METRICS = ["revenue", "cogs", "gross_profit", "gross_margin", "opex", "opex_payroll", "opex_marketing", "opex_software", "opex_facilities", "opex_professional", "opex_travel", "opex_general", "ebitda", "ebitda_margin", "depreciation", "interest", "tax", "net_income", "net_margin", "cash", "receivables", "payables", "working_capital"];
+
+async function renderMyReport(el) {
+  el.innerHTML = '<div class="skel" style="height:240px"></div>';
+  let t = null;
+  try { t = await api(`/api/workspaces/${state.ws.id}/template?period=${state.period}`); } catch { t = null; }
+  if (!t) {
+    el.innerHTML = `<label class="dropzone tpl-drop"><input type="file" id="tpl-file" accept=".csv,.xlsx,.xlsm,.xls" hidden>
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+      <b>Upload a report your team already makes</b>
+      <span>Management accounts, a board pack tab, a flash report. CloseLoop reads its rows and columns, matches each line to your ledger, checks it reconciles, and rebuilds it every month in the same layout.</span>
+      <span class="btn btn-primary">Choose report</span></label>`;
+    $("#tpl-file", el).addEventListener("change", (e) => uploadTemplate(e.target.files[0], el));
+    return;
+  }
+  const v = t.validation, sc = t.scale > 1 ? ` · in ${v ? v.scale_label : "thousands"}` : "";
+  const fmtCell = (x, row) => (x === null || x === undefined ? "" : row.is_pct ? pct(x) : (x < 0 ? "(" : "") + Math.abs(x).toLocaleString("en-US", { maximumFractionDigits: t.scale > 1 ? 1 : 0 }) + (x < 0 ? ")" : ""));
+  const rowsHtml = t.rows.map((row, i) => {
+    const b = row.binding || { type: "none" };
+    const bindTxt = b.type === "metric" ? b.key : b.type === "account" ? "acct " + b.key : b.type === "formula" ? b.key : "";
+    const st = row.status === "unmatched" ? `<span class="chip warn">! Unmatched</span>` : row.status === "layout" ? "" : row.reconciled === false ? `<span class="chip bad">✕ Off</span>` : row.reconciled ? `<span class="chip good">✓ Ties</span>` : `<span class="chip">Bound</span>`;
+    const binder = row.status === "unmatched" || row.status === "layout" ? "" : `<button class="link-btn" data-rebind="${i}">${esc(bindTxt)}</button>`;
+    return `<tr class="k-${row.kind}" data-i="${i}"><td class="lft">${esc(row.label)}</td>${row.values.map((x) => `<td>${fmtCell(x, row)}</td>`).join("")}<td class="lft">${st} ${binder}</td></tr>
+      ${row.status === "unmatched" ? `<tr class="note-row"><td colspan="${t.columns.length + 2}"><div class="bind-row" data-i="${i}">Map <b>${esc(row.label)}</b> to
+        <select data-bm><option value="">choose a metric…</option>${BIND_METRICS.map((m) => `<option>${m}</option>`).join("")}</select> or a formula
+        <input class="mono" data-bf placeholder='e.g. acct("4100") + acct("4200")'><button class="btn btn-sm btn-primary" data-bsave>Apply</button>
+        <button class="btn btn-sm btn-ghost" data-bskip>Leave blank</button></div></td></tr>` : ""}`;
+  }).join("");
+  el.innerHTML = `<div class="stack">
+    <div class="card tpl-head"><div><h3>${esc(t.name)}</h3><p class="sub">Learned from <b>${esc(t.source)}</b> (${esc(t.learned_from ? periodLabel(t.learned_from) : "")}) · now showing ${esc(t.period_label)}${sc}</p>
+      ${v ? `<div class="recon ${v.rate >= 0.999 ? "ok" : "warn"}">${v.rate >= 0.999 ? "✓" : "!"} <b>${v.matched}/${v.checked}</b> lines reconcile to your ${esc(periodLabel(v.period))} report${v.mismatches.length ? ` · check: ${v.mismatches.slice(0, 3).map((m) => esc(m.label || m)).join(", ")}` : ""}</div>` : '<div class="recon">Upload the month this report covers to verify it reconciles.</div>'}
+      <p class="muted" style="font-size:12.5px;margin-top:6px">${t.coverage.bound} of ${t.coverage.lines} lines are bound to live data. Column headers roll forward automatically.</p></div>
+      <div class="tpl-actions"><a class="btn btn-primary" href="/api/workspaces/${state.ws.id}/template/export.xlsx?period=${state.period}">Download ${esc(t.period_label)} in my layout</a>
+        <label class="btn"><input type="file" id="tpl-file" accept=".csv,.xlsx,.xlsm,.xls" hidden>Replace</label><button class="btn btn-danger" id="tpl-del">Remove</button></div></div>
+    <div class="table-wrap"><table class="t tpl"><thead><tr><th>Line</th>${t.columns.map((c) => `<th title="${esc(c.role_label)}">${esc(c.header)}<div class="role">${esc(c.role_label)}</div></th>`).join("")}<th class="lft">Source</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
+  </div>`;
+  $("#tpl-file", el).addEventListener("change", (e) => uploadTemplate(e.target.files[0], el));
+  $("#tpl-del", el).addEventListener("click", async () => {
+    if (!confirm("Remove this report template?")) return;
+    await api(`/api/workspaces/${state.ws.id}/template`, { method: "DELETE" }); toast("Template removed"); renderMyReport(el);
+  });
+  const bind = async (i, body) => {
+    try { await api(`/api/workspaces/${state.ws.id}/template/rows/${i}`, { method: "PUT", body }); toast("Line updated", t.rows[i].label); renderMyReport(el); }
+    catch (e) { toast("Could not bind line", e.message, "err"); }
+  };
+  $$(".bind-row", el).forEach((d) => {
+    const i = +d.dataset.i;
+    $("[data-bsave]", d).addEventListener("click", () => {
+      const m = $("[data-bm]", d).value, f = $("[data-bf]", d).value.trim();
+      if (f) bind(i, { type: "formula", key: f, pct: false }); else if (m) bind(i, { type: "metric", key: m }); else toast("Pick a metric or type a formula", "", "err");
+    });
+    $("[data-bskip]", d).addEventListener("click", () => bind(i, { type: "none" }));
+  });
+  $$("[data-rebind]", el).forEach((b) => b.addEventListener("click", () => {
+    const i = +b.dataset.rebind, f = prompt(`Formula or metric for "${t.rows[i].label}"`, b.textContent);
+    if (f === null) return;
+    const s = f.trim();
+    if (!s) bind(i, { type: "none" }); else if (BIND_METRICS.includes(s)) bind(i, { type: "metric", key: s, pct: t.rows[i].is_pct }); else bind(i, { type: "formula", key: s, pct: t.rows[i].is_pct });
+  }));
+}
+
+async function uploadTemplate(file, el) {
+  if (!file) return;
+  const fd = new FormData(); fd.append("file", file);
+  toast("Learning " + file.name + "…");
+  try {
+    const t = await api(`/api/workspaces/${state.ws.id}/template`, { method: "POST", body: fd });
+    const v = t.validation;
+    toast("Report learned", v ? `${v.matched}/${v.checked} lines reconcile${t.scale > 1 ? " · " + v.scale_label : ""}` : `${t.coverage.bound} lines bound`);
+    renderMyReport(el);
+  } catch (e) { toast("Could not read report", e.message, "err"); }
+}
+
+/* ------------------------------------------------------------------ command centre (portfolio) */
+async function openHome() {
+  showView("home"); state.ws = null; state.report = null; renderSidebar(); setHash();
+  const el = $("#view-home");
+  el.innerHTML = '<div class="home"><div class="skel" style="height:40px;width:40%"></div><div class="skel" style="height:220px;margin-top:20px"></div></div>';
+  const [items, ai] = await Promise.all([api("/api/portfolio"), api("/api/ai/status").catch(() => ({ enabled: false }))]);
+  if (!items.length) { showView("welcome"); return; }
+  const avg = Math.round(items.filter((i) => !i.empty).reduce((a, i) => a + i.score.value, 0) / Math.max(1, items.filter((i) => !i.empty).length));
+  const alerts = items.reduce((a, i) => a + (i.alerts || 0), 0);
+  el.innerHTML = `<div class="home">
+    <header class="home-head"><div><p class="eyebrow">Command centre</p><h1>Every report, one view</h1>
+      <p class="muted">${items.length} workspace${items.length > 1 ? "s" : ""} · average close confidence <b>${avg}</b> · ${alerts ? `<b>${alerts}</b> open check${alerts > 1 ? "s" : ""}` : "no open checks"} · assistant: ${ai.enabled ? `${esc(ai.model)} (verified)` : "offline engine (verified)"}</p></div>
+      <div style="display:flex;gap:8px"><button class="btn" id="home-new">New workspace</button></div></header>
+    <div class="port-grid">${items.map((i) => i.empty ? `<button class="port-card empty" data-id="${i.id}"><span class="kind-badge k-${i.kind || "none"}">${esc(KIND_LABEL[i.kind] || "Not set")}</span><h3>${esc(i.name)}</h3><p class="muted">No data yet. Drop a file to start.</p></button>` : `
+      <button class="port-card" data-id="${i.id}">
+        <div class="port-top"><div><span class="kind-badge k-${i.kind}">${esc(KIND_LABEL[i.kind])}</span><h3>${esc(i.name)}</h3><p class="muted">${esc(i.period_label)}${i.alerts ? ` · <span class="chip warn">! ${i.alerts} check${i.alerts > 1 ? "s" : ""}</span>` : ""}</p></div>${ring(i.score.value, 64)}</div>
+        <p class="port-head">${esc(i.headline)}</p>
+        <div class="port-kpis">${i.kpis.map((k) => `<div><small>${esc(k.label)}</small><b>${fmtVal(k.value, k.format, { compact: true })}</b>${k.delta !== null && k.delta !== undefined ? `<span class="delta ${tone(k.delta, k.polarity)}">${arrow(k.delta)} ${k.format === "pct" ? bps(k.delta) : k.delta_pct !== null && k.delta_pct !== undefined ? pct(k.delta_pct, true) : fmtVal(k.delta, k.format, { delta: true, compact: true })}</span>` : ""}</div>`).join("")}</div>
+      </button>`).join("")}</div></div>`;
+  $$(".port-card", el).forEach((c) => c.addEventListener("click", () => { state.tab = "overview"; openWorkspace(c.dataset.id); }));
+  $("#home-new", el).addEventListener("click", newWorkspace);
+}
+
+/* ------------------------------------------------------------------ chat */
+let chatBusy = false;
+function openChat(q) {
+  if (!state.report) return;
+  const c = $("#chat");
+  if (c.hidden) {
+    c.hidden = false; requestAnimationFrame(() => c.classList.add("open"));
+    $("#chat-input").placeholder = { ar: "e.g. Which customers are high risk?", ap: "e.g. Any duplicate bills?" }[state.report.kind] || "e.g. Why did EBITDA change?";
+    if (!$("#chat-log").children.length) chatWelcome();
+  }
+  $("#chat-input").focus();
+  if (q) sendChat(q);
+}
+function closeChat() { const c = $("#chat"); if (!c || c.hidden) return; c.classList.remove("open"); setTimeout(() => { c.hidden = true; }, 180); }
+function chatWelcome() {
+  const r = state.report, sub = r.kind === "ar" || r.kind === "ap";
+  const sugg = sub ? ["Summarise this month", r.kind === "ar" ? "Which customers are high risk?" : "Any duplicate bills?", "Show the aging", "What do we expect to " + (r.kind === "ar" ? "collect" : "pay") + "?"]
+    : ["Summarise this month", "Why did EBITDA change?", "Top 5 expenses", "Show revenue trend", "How are we doing vs budget?", "Any red flags?"];
+  chatMsg("bot", `<p>Ask anything about <b>${esc(r.workspace.name)}</b> for ${esc(r.period_label)}. Answers are computed from your numbers and every figure is checked against the data.</p>`, sugg);
+}
+function chatMsg(who, html, sugg = []) {
+  const log = $("#chat-log"), d = document.createElement("div");
+  d.className = "msg " + who; d.innerHTML = html + (sugg.length ? `<div class="sugg">${sugg.map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>` : "");
+  $$(".sugg button", d).forEach((b) => b.addEventListener("click", () => sendChat(b.textContent)));
+  log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+}
+async function sendChat(q) {
+  q = (q || "").trim(); if (!q || chatBusy) return;
+  chatBusy = true; $("#chat-input").value = "";
+  chatMsg("me", `<p>${esc(q)}</p>`);
+  const pend = chatMsg("bot", '<p class="typing"><i></i><i></i><i></i></p>');
+  try {
+    const a = await api(`/api/workspaces/${state.ws.id}/ask`, { method: "POST", body: { question: q, period: state.period } });
+    const src = a.source === "closeloop-offline" ? "Verified · CloseLoop engine" : `${esc(a.source)} · figures verified`;
+    pend.innerHTML = `<p>${esc(a.answer)}</p>${a.chart ? `<div class="msg-chart"><div class="msg-title">${esc(a.chart.title || "")}</div><div class="mc"></div></div>` : ""}
+      ${a.table ? `<div class="table-wrap msg-table"><table class="t"><thead><tr>${a.table.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${a.table.rows.map((r) => `<tr>${r.map((c, i) => `<td class="${i ? "" : "lft"}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : ""}
+      <div class="msg-src">${src}${a.llm_error ? ` <span title="${esc(a.llm_error)}">· AI fallback</span>` : ""}</div>
+      ${a.suggestions && a.suggestions.length ? `<div class="sugg">${a.suggestions.filter((s) => s.toLowerCase() !== q.toLowerCase()).slice(0, 4).map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>` : ""}`;
+    $$(".sugg button", pend).forEach((b) => b.addEventListener("click", () => sendChat(b.textContent)));
+    if (a.chart) drawChartSpec($(".mc", pend), a.chart.type === "line" ? { ...a.chart, series: a.chart.series.map((s, i) => ({ ...s, color: ["var(--s1)", "var(--s2)", "var(--s3)"][i] })) } : a.chart);
+  } catch (e) { pend.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  chatBusy = false; $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+}
+
+/* ------------------------------------------------------------------ memo */
+function md(src) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*([^*]+)\*/g, "$1<i>$2</i>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = []; const lines = src.split("\n"); let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^#{1,4} /.test(l)) { const n = l.match(/^#+/)[0].length; out.push(`<h${n + 1}>${inline(l.slice(n + 1))}</h${n + 1}>`); i++; }
+    else if (/^\s*[-*] /.test(l)) { const it = []; while (i < lines.length && /^\s*[-*] /.test(lines[i])) it.push(`<li>${inline(lines[i++].replace(/^\s*[-*] /, ""))}</li>`); out.push(`<ul>${it.join("")}</ul>`); }
+    else if (/^\s*\d+\. /.test(l)) { const it = []; while (i < lines.length && /^\s*\d+\. /.test(lines[i])) it.push(`<li>${inline(lines[i++].replace(/^\s*\d+\. /, ""))}</li>`); out.push(`<ol>${it.join("")}</ol>`); }
+    else if (/^\|/.test(l)) {
+      const rows = []; while (i < lines.length && /^\|/.test(lines[i])) rows.push(lines[i++]);
+      const cells = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = cells(rows[0]), body = rows.slice(2).map(cells);
+      out.push(`<div class="table-wrap"><table class="t"><thead><tr>${head.map((h, j) => `<th class="${j ? "" : "lft"}">${inline(h)}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c, j) => `<td class="${j ? "" : "lft"}">${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    } else if (l.trim()) { out.push(`<p>${inline(l)}</p>`); i++; } else i++;
+  }
+  return out.join("");
+}
+let memoText = "";
+async function openMemo() {
+  if (!state.report) return;
+  const dlg = $("#modal-memo");
+  $("#memo-body").innerHTML = '<div class="skel" style="height:22px;width:60%"></div><div class="skel" style="height:300px;margin-top:14px"></div>';
+  $("#memo-source").textContent = "Drafting from " + state.report.period_label + " numbers…";
+  dlg.showModal();
+  try {
+    const m = await api(`/api/workspaces/${state.ws.id}/memo?period=${state.period}`);
+    memoText = m.markdown;
+    $("#memo-body").innerHTML = md(m.markdown);
+    $("#memo-source").textContent = m.source === "closeloop-offline" ? "Written by the CloseLoop engine · every figure computed from your data" : `Written by ${m.source} · every figure verified against your data`;
+  } catch (e) { $("#memo-body").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
 /* ------------------------------------------------------------------ actions */
 async function uploadFile(file) {
   if (!state.ws) { toast("Create or open a workspace first", "", "err"); return; }
@@ -620,11 +972,12 @@ async function uploadFile(file) {
   toast("Reading " + file.name + "…");
   try {
     const res = await api(`/api/workspaces/${state.ws.id}/upload`, { method: "POST", body: fd });
-    const cm = res.column_map;
+    const cm = res.column_map || {};
+    if (res.detected) toast(`Recognised a ${KIND_LABEL[res.kind].toLowerCase()} file`, res.kind === "ledger" ? "Building the month-end pack" : "Building aging, risk and forecast views");
     toast(`Loaded ${res.periods.length > 1 ? res.periods.length + " months" : periodLabel(res.periods[0])} · ${res.rows} rows`,
       `Detected ${Object.entries(cm).map(([k, v]) => `${k.replace("_", " ")} = "${v}"`).slice(0, 4).join(", ")}`);
-    if (res.unmapped_accounts.length) toast(`${res.unmapped_accounts.length} account(s) need mapping`, "Open Enhance → Account mapping", "err");
-    res.warnings.forEach((w) => toast("Import note", w));
+    if ((res.unmapped_accounts || []).length) toast(`${res.unmapped_accounts.length} account(s) need mapping`, "Open Enhance → Account mapping", "err");
+    (res.warnings || []).forEach((w) => toast("Import note", w));
     await loadWorkspaces();
     await openWorkspace(state.ws.id, res.periods[res.periods.length - 1], "overview");
   } catch (e) { toast("Upload failed", e.message, "err"); }
@@ -632,11 +985,12 @@ async function uploadFile(file) {
 
 async function loadDemo() {
   try {
-    const ws = await api("/api/demo", { method: "POST" });
+    toast("Loading demo company…", "Close pack, receivables and payables");
+    const [ws] = await Promise.all(["ledger", "ar", "ap"].map((k) => api("/api/demo?kind=" + k, { method: "POST" })));
     await loadWorkspaces();
-    toast("Demo company loaded", "13 months with budget, plus a few month-end surprises to find");
-    state.tab = "overview";
-    await openWorkspace(ws.id);
+    toast("Demo loaded", "Three reports with a few month-end surprises to find");
+    await openHome();
+    return ws;
   } catch (e) { toast("Could not load demo", e.message, "err"); }
 }
 
@@ -662,17 +1016,21 @@ function stepPeriod(d) {
 let palItems = [], palSel = 0;
 function paletteCommands() {
   const cmds = [];
-  const tabs = $$("#tabs [role=tab]").map((b) => [b.dataset.tab, b.firstChild.textContent.trim()]);
+  const tabs = TAB_SETS[kindOf()];
   if (state.report) {
     tabs.forEach(([t, l]) => cmds.push({ label: "Go to " + l, hint: "Tab", run: () => selectTab(t) }));
     state.report.periods.slice().reverse().forEach((p) => cmds.push({ label: "Open " + periodLabel(p), hint: "Period", run: () => loadReport(p) }));
     cmds.push({ label: "Export Excel close pack", hint: "Export", run: () => (location.href = $("#exp-xlsx").href) });
     cmds.push({ label: "Open printable report", hint: "Export", run: () => window.open($("#exp-html").href, "_blank") });
     cmds.push({ label: "Copy commentary", hint: "Export", run: copyNarrative });
-    state.report.accounts.forEach((a) => cmds.push({ label: `${a.code} ${a.name}`, hint: "Account", run: () => { state.acctQuery = a.code; selectTab("accounts"); } }));
+    (state.report.accounts || []).forEach((a) => cmds.push({ label: `${a.code} ${a.name}`, hint: "Account", run: () => { state.acctQuery = a.code; selectTab("accounts"); } }));
+    (state.report.counterparties || []).forEach((p) => cmds.push({ label: p.name, hint: state.report.vocab.party, run: () => { state.partyQuery = p.name; selectTab("parties"); } }));
+    cmds.push({ label: "Ask your data…", hint: "/", run: () => openChat() });
+    cmds.push({ label: "Open detailed memo", hint: "AI", run: openMemo });
   }
   if (state.ws) cmds.push({ label: "Upload a month", hint: "U", run: () => $("#file-upload").click() });
   state.workspaces.forEach((w) => cmds.push({ label: "Switch to " + w.name, hint: "Workspace", run: () => openWorkspace(w.id) }));
+  cmds.push({ label: "Command centre", hint: "Home", run: openHome });
   cmds.push({ label: "New workspace", hint: "Action", run: newWorkspace });
   cmds.push({ label: "Load demo company", hint: "Action", run: loadDemo });
   cmds.push({ label: "Toggle dark mode", hint: "Theme", run: toggleTheme });
@@ -701,11 +1059,21 @@ function wire() {
   $("#btn-palette").addEventListener("click", openPalette);
   $("#form-new").addEventListener("submit", async (e) => {
     if (e.submitter && e.submitter.value === "cancel") return;
-    const name = new FormData(e.target).get("name");
-    try { const ws = await api("/api/workspaces", { method: "POST", body: { name } }); await loadWorkspaces(); await openWorkspace(ws.id); }
+    const fd = new FormData(e.target), name = fd.get("name"), kind = fd.get("kind") || null;
+    try { const ws = await api("/api/workspaces", { method: "POST", body: { name, kind } }); await loadWorkspaces(); await openWorkspace(ws.id); }
     catch (err) { toast("Could not create workspace", err.message, "err"); }
   });
-  $$("#tabs [role=tab]").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab)));
+  $("#nav-home").addEventListener("click", (e) => { e.preventDefault(); openHome(); });
+  $("#brand-home").addEventListener("click", (e) => { e.preventDefault(); openHome(); });
+  $("#btn-ask").addEventListener("click", () => ($("#chat").hidden ? openChat() : closeChat()));
+  $("#chat-close").addEventListener("click", closeChat);
+  $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); sendChat($("#chat-input").value); });
+  $("#memo-close").addEventListener("click", () => $("#modal-memo").close());
+  $("#memo-copy").addEventListener("click", async () => { await navigator.clipboard.writeText(memoText); toast("Memo copied", "Markdown, ready for email or Confluence"); });
+  $("#memo-dl").addEventListener("click", () => {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([memoText], { type: "text/markdown" }));
+    a.download = `${(state.ws.name || "report").replace(/[^A-Za-z0-9]+/g, "_")}_${state.period}_memo.md`; a.click();
+  });
   $("#period-select").addEventListener("change", (e) => loadReport(e.target.value));
   $("#prev-period").addEventListener("click", () => stepPeriod(-1));
   $("#next-period").addEventListener("click", () => stepPeriod(1));
@@ -734,11 +1102,15 @@ function wire() {
 
   addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#palette").open ? $("#palette").close() : openPalette(); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); $("#chat").hidden ? openChat() : closeChat(); return; }
+    if (e.key === "Escape" && !$("#chat").hidden && !e.target.closest("dialog")) { closeChat(); return; }
     if (e.target.closest("input, textarea, select, dialog")) return;
     if (e.key === "[") stepPeriod(-1);
     if (e.key === "]") stepPeriod(1);
     if (e.key.toLowerCase() === "u" && state.ws) $("#file-upload").click();
-    if (/^[1-8]$/.test(e.key) && state.report) selectTab($$("#tabs [role=tab]")[+e.key - 1].dataset.tab);
+    if (e.key === "/" && state.report && state.view === "report") { e.preventDefault(); openChat(); }
+    const tb = $$("#tabs [role=tab]");
+    if (/^[1-9]$/.test(e.key) && state.report && state.view === "report" && tb[+e.key - 1]) selectTab(tb[+e.key - 1].dataset.tab);
   });
   addEventListener("resize", debounce(moveInk, 100));
 }
@@ -749,7 +1121,7 @@ async function init() {
   catch (e) { toast("Cannot reach the CloseLoop server", e.message, "err"); return; }
   const h = parseHash();
   if (h) { state.tab = h.tab; await openWorkspace(h.ws, h.period, h.tab); }
-  else if (state.workspaces.length) await openWorkspace(state.workspaces[0].id);
+  else if (state.workspaces.length) await openHome();
   else showView("welcome");
 }
 init();

@@ -427,6 +427,8 @@ def build_subledger_report(docs_all: pd.DataFrame, period: str | None = None, *,
         k["spark"] = {"total": tr["series"]["open"], "overdue_pct": [ (ov / o if o else None) for ov, o in
                       zip(tr["series"]["overdue"], tr["series"]["open"], strict=True)], "days": tr["series"]["days"]}.get(k["key"], [])
 
+    for x in duplicates:
+        x["note"] = notes.get(f"dup:{x['id']}", {})
     checks = _checks(d, open_items, as_of, prep_notes, ingest_warnings or [], duplicates, kind, total)
     high_risk = [p for p in parties if p["risk_level"] == "high"]
     cl_auto = {"data_checks": all(c["status"] != "fail" for c in checks),

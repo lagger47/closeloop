@@ -138,3 +138,26 @@ def test_upload_pl_only_natural(client):
     assert r.json()["sign_convention"] == "natural"
     rep = client.get(f"/api/workspaces/{wid}/report").json()
     assert rep["metrics"]["current"]["ebitda"] == 500
+
+
+def test_ap_duplicate_note_round_trip_and_checklist(client):
+    wid = client.post("/api/demo?kind=ap").json()["id"]
+    r = client.get(f"/api/workspaces/{wid}/report").json()
+    dup = r["duplicates"][0]
+    assert dup["note"] == {}
+    assert not next(c for c in r["checklist"] if c["key"] == "duplicates")["done"]
+    ok = client.put(f"/api/workspaces/{wid}/notes/{r['period']}/dup:{dup['id']}", json={"text": "Voided B1144"})
+    assert ok.status_code == 200
+    r = client.get(f"/api/workspaces/{wid}/report").json()
+    assert r["duplicates"][0]["note"]["text"] == "Voided B1144"
+    assert next(c for c in r["checklist"] if c["key"] == "duplicates")["done"]
+
+
+def test_portfolio_lists_every_kind(client):
+    for k in ("ledger", "ar", "ap"):
+        client.post(f"/api/demo?kind={k}")
+    client.post("/api/workspaces", json={"name": "Empty"})
+    p = client.get("/api/portfolio").json()
+    assert sorted(x["kind"] for x in p if not x.get("empty")) == ["ap", "ar", "ledger"]
+    assert any(x.get("empty") for x in p)
+    assert all(0 <= x["score"]["value"] <= 100 for x in p if not x.get("empty"))
