@@ -157,17 +157,17 @@ def _ledger(q: str, r: dict) -> dict:
                  "series": [{"label": "Complete", "values": [x["score"] for x in sc["components"]]}], "format": "pct"}
         return _resp(text, "readiness", chart=chart, suggestions=["Which variances need explaining?", "Any red flags?"])
 
-    if _has(q, "anomal", "unusual", "red flag", "risk", "issue", "wrong", "concern", "odd", "strange", "suspicious", "explain"):
-        if not _has(q, "why"):
-            an = r["anomalies"][:6]
-            flux_open = [a for a in r["flux"]["items"] if not a["note"].get("text")][:6]
-            lines = [f"• {a['name']} ({a['code']}): {a['anomaly']['message']}" for a in an]
-            text = (f"I found {len(r['anomalies'])} anomal{'y' if len(r['anomalies']) == 1 else 'ies'} and "
-                    f"{len(flux_open)} unexplained material variance(s).\n" + "\n".join(lines))
-            table = {"columns": ["Account", "Actual", "vs prior", "Why flagged"],
-                     "rows": [[f"{a['code']} {a['name']}", money(a["current"], cur), money(a["var"], cur) if a["var"] is not None else "n/a",
-                               ", ".join(a["flux_reasons"]) or (a["anomaly"] or {}).get("type", "")] for a in flux_open]}
-            return _resp(text, "risks", table=table, suggestions=["Why did EBITDA change?", "Is the close ready to publish?"])
+    if _has(q, "anomal", "unusual", "red flag", "risk", "issue", "wrong", "concern", "odd", "strange", "suspicious", "explain") \
+            and not _has(q, "why"):
+        an = r["anomalies"][:6]
+        flux_open = [a for a in r["flux"]["items"] if not a["note"].get("text")][:6]
+        lines = [f"• {a['name']} ({a['code']}): {a['anomaly']['message']}" for a in an]
+        text = (f"I found {len(r['anomalies'])} anomal{'y' if len(r['anomalies']) == 1 else 'ies'} and "
+                f"{len(flux_open)} unexplained material variance(s).\n" + "\n".join(lines))
+        table = {"columns": ["Account", "Actual", "vs prior", "Why flagged"],
+                 "rows": [[f"{a['code']} {a['name']}", money(a["current"], cur), money(a["var"], cur) if a["var"] is not None else "n/a",
+                           ", ".join(a["flux_reasons"]) or (a["anomaly"] or {}).get("type", "")] for a in flux_open]}
+        return _resp(text, "risks", table=table, suggestions=["Why did EBITDA change?", "Is the close ready to publish?"])
 
     if _has(q, "why", "driver", "drove", "cause", "reason", "what happened", "bridge", "walk"):
         key = metric or "ebitda"
