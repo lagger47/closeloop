@@ -615,3 +615,12 @@ a.btn-primary { color: var(--surface); }
 .t.stmt tr.grand.ok td { color: var(--good); }
 h3.sec { font-size: 15px; margin: 4px 0 10px; }
 @media (max-width: 900px) { .rec-slots { grid-template-columns: 1fr; } }
+.setup-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+.setup-grid .table-wrap { overflow: auto; }
+@media (max-width: 1100px) { .setup-grid { grid-template-columns: 1fr; } }
+.port-card .kind-badge { align-self: flex-start; }
+/* keep recipe form inside its card */
+.setup-grid .field { min-width: 0; }
+.setup-grid .field input:not([type=checkbox]), .setup-grid .field select { width: 100%; min-width: 0; box-sizing: border-box; }
+.t.cols select, .t.cols input { max-width: 150px; width: 100%; box-sizing: border-box; }
+.t.cols td:first-child { min-width: 150px; }

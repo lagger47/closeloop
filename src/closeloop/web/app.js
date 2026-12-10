@@ -893,7 +893,7 @@ async function openHome() {
   const alerts = items.reduce((a, i) => a + (i.alerts || 0), 0);
   el.innerHTML = `<div class="home">
     <header class="home-head"><div><p class="eyebrow">Command centre</p><h1>Every report, one view</h1>
-      <p class="muted">${items.length} workspace${items.length > 1 ? "s" : ""} · average close confidence <b>${avg}</b> · ${alerts ? `<b>${alerts}</b> open check${alerts > 1 ? "s" : ""}` : "no open checks"} · assistant: ${ai.enabled ? `${esc(ai.model)} (verified)` : "offline engine (verified)"}</p></div>
+      <p class="muted">${items.length} workspace${items.length > 1 ? "s" : ""} · average close confidence <b>${items.some((i) => !i.empty) ? avg : "–"}</b> · ${alerts ? `<b>${alerts}</b> open check${alerts > 1 ? "s" : ""}` : "no open checks"} · assistant: ${ai.enabled ? `${esc(ai.model)} (verified)` : "offline engine (verified)"}</p></div>
       <div style="display:flex;gap:8px"><button class="btn" id="home-new">New workspace</button></div></header>
     ${multi.map(groupStrip).join("")}
     <div class="port-grid">${items.map((i) => i.empty ? `<button class="port-card empty" data-id="${i.id}"><span class="kind-badge k-${i.kind || "none"}">${esc(KIND_LABEL[i.kind] || "Not set")}</span><h3>${esc(i.name)}</h3><p class="muted">No data yet. Drop a file to start.</p></button>` : `
@@ -1133,7 +1133,7 @@ async function renderBuilderSetup(el) {
       <div style="display:flex;gap:8px;margin-top:10px;align-items:center"><button class="btn btn-primary" id="apply-brief">Apply brief</button><button class="btn" id="reset-recipe">Reset to detected</button><span class="muted" style="font-size:12.5px">Then fine-tune below</span></div>
       <ul class="brief-notes" id="brief-notes"></ul></div>
 
-    <div class="grid-2e">
+    <div class="setup-grid">
       <div class="card"><h3>Columns</h3><p class="sub">${esc(st.filename)}${st.info.sheet ? " · sheet " + esc(st.info.sheet) : ""} · ${st.info.rows} rows${st.info.title ? " · " + esc(st.info.title) : ""}</p>
         <div class="table-wrap" style="box-shadow:none;max-height:560px"><table class="t cols"><thead><tr><th>Column</th><th class="lft">Looks like</th><th class="lft">Means</th><th class="lft">Show as</th></tr></thead><tbody>
         ${st.profile.map((c) => `<tr data-col="${esc(c.name)}"><td class="lft"><b>${esc(c.name)}</b><div class="muted samp">${c.sample.map(esc).join(" · ")}</div></td>
@@ -1289,6 +1289,12 @@ async function uploadFile(file, side = null) {
     if (res.kind === "bank_rec") {
       toast(`Loaded ${res.side === "bank" ? "bank statement" : "GL cash"} · ${res.rows} lines`, res.missing.length ? `Now add the ${res.missing[0] === "bank" ? "bank statement" : "GL cash export"}` : "Reconciling…");
       await loadWorkspaces(); await openWorkspace(state.ws.id, res.periods[0], "overview"); return;
+    }
+    if (res.kind === "custom") {
+      const inf = res.info || {};
+      toast(`Loaded ${periodLabel(res.periods[0])} · ${res.rows} rows`, [inf.title, inf.as_of ? "as of " + inf.as_of : "", res.detected].filter(Boolean).join(" · "));
+      (res.warnings || []).forEach((w) => toast("Import note", w));
+      await loadWorkspaces(); await openWorkspace(state.ws.id, res.periods[0], res.has_recipe ? "overview" : "setup"); return;
     }
     const cm = res.column_map || {};
     if (res.detected) toast(`Recognised a ${KIND_LABEL[res.kind].toLowerCase()} file`, res.kind === "ledger" ? "Building the month-end pack" : "Building aging, risk and forecast views");

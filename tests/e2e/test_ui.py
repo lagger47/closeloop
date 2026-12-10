@@ -61,8 +61,8 @@ def page(base_url):
 
 def test_full_walkthrough(page, tmp_path):
     page.click("#btn-demo-hero")
-    page.wait_for_selector(".port-card >> nth=2")
-    assert page.locator(".port-card").count() == 3
+    page.wait_for_selector(".port-card >> nth=4")
+    assert page.locator(".port-card").count() == 5
 
     # receivables
     page.click('.port-card:has-text("Receivables")')
@@ -82,7 +82,7 @@ def test_full_walkthrough(page, tmp_path):
 
     # ledger + bring-your-own report
     page.click("#nav-home")
-    page.click('.port-card:has-text("Software")')
+    page.click('.port-card:has-text("Month-end close")')
     page.wait_for_selector(".kpi-value")
     page.click('[data-tab="myreport"]')
     page.set_input_files("#tpl-file", write_team_report_sample(str(tmp_path)))
@@ -103,3 +103,16 @@ def test_full_walkthrough(page, tmp_path):
     page.click("#open-memo")
     page.wait_for_selector(".memo h2")
     assert "month-end report" in page.inner_text(".memo h2")
+    page.keyboard.press("Escape")
+
+    # bank reconciliation: planted 270.00 transposition
+    page.click("#nav-home")
+    page.click('.port-card:has-text("Bank reconciliation")')
+    page.wait_for_selector(".t.stmt")
+    assert "$270" in page.inner_text(".t.stmt")
+
+    # report builder: aging dashboard from a plain Excel file
+    page.click("#nav-home")
+    page.click('.port-card:has-text("Report builder")')
+    page.wait_for_selector("text=Needs action")
+    assert "Quarry Stone" in page.inner_text("main")
