@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CloseLoop · Month-end close on autopilot</title>
+  <meta name="description" content="Upload a trial balance, get a complete month-end management pack.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23191919'/%3E%3Cpath d='M22 11a7 7 0 1 0 0 10' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='22' cy='11' r='2.2' fill='%2338c793'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script>
+    // set theme before paint to avoid a flash
+    (function () {
+      var t = localStorage.getItem("cl-theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M22 11a7 7 0 1 0 0 10" stroke="var(--surface)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="22" cy="11" r="2.2" fill="var(--accent)"/></svg>
+        <div>
+          <div class="brand-name">CloseLoop</div>
+          <div class="brand-tag">Month-end, on autopilot</div>
+        </div>
+      </div>
+
+      <div class="side-label">Workspaces</div>
+      <nav id="ws-list" class="ws-list" aria-label="Workspaces"></nav>
+      <div class="side-actions">
+        <button class="btn btn-ghost btn-block" id="btn-new-ws"><span aria-hidden="true">＋</span> New workspace</button>
+        <button class="btn btn-ghost btn-block" id="btn-demo"><span aria-hidden="true">✦</span> Load demo company</button>
+      </div>
+
+      <div class="side-foot">
+        <button class="kbd-hint" id="btn-palette" title="Command palette"><span>Search & commands</span><kbd>⌘K</kbd></button>
+        <button class="icon-btn" id="btn-theme" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <!-- welcome / empty state -->
+      <section id="view-welcome" class="welcome" hidden>
+        <div class="welcome-inner">
+          <p class="eyebrow">CloseLoop</p>
+          <h1>Your month-end pack, built from one file.</h1>
+          <p class="lede">Drop in a trial balance once. Every month after, send the new numbers and get the full report: P&amp;L, variances, anomalies, commentary and a close-readiness score.</p>
+          <div class="welcome-cta">
+            <button class="btn btn-primary btn-lg" id="btn-demo-hero">Explore the demo company</button>
+            <button class="btn btn-lg" id="btn-new-hero">Start with my own data</button>
+          </div>
+          <ol class="steps">
+            <li><b>Upload</b><span>CSV or Excel, any layout. Columns, period and sign convention are detected for you.</span></li>
+            <li><b>Review</b><span>Variances over materiality, anomalies and data checks are flagged for explanation.</span></li>
+            <li><b>Publish</b><span>Export a board-ready Excel pack or a printable report in one click.</span></li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- workspace with no data -->
+      <section id="view-empty" class="empty" hidden>
+        <header class="topbar"><div><h1 class="ws-title" data-bind="ws-name"></h1><p class="muted">No data yet</p></div></header>
+        <label class="dropzone" id="dropzone-empty">
+          <input type="file" id="file-empty" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <b>Drop your trial balance or GL export</b>
+          <span>CSV, TSV or Excel · include history and a Budget column for richer analysis</span>
+          <span class="btn btn-primary">Choose file</span>
+        </label>
+        <details class="format-help">
+          <summary>What should the file look like?</summary>
+          <p>One row per account (per department, optionally). CloseLoop recognises common headers such as <code>Account</code>, <code>GL Code</code>, <code>Description</code>, <code>Amount</code>/<code>Balance</code> or <code>Debit</code> + <code>Credit</code>, <code>Budget</code>, <code>Department</code> and <code>Period</code>. No period column? Put the month in the filename, e.g. <code>TB_2026-03.xlsx</code>.</p>
+        </details>
+      </section>
+
+      <!-- report -->
+      <section id="view-report" hidden>
+        <header class="topbar">
+          <div class="topbar-title">
+            <h1 class="ws-title" data-bind="ws-name"></h1>
+            <div class="period-picker">
+              <button class="icon-btn" id="prev-period" aria-label="Previous period" title="Previous period ( [ )">‹</button>
+              <select id="period-select" aria-label="Report period"></select>
+              <button class="icon-btn" id="next-period" aria-label="Next period" title="Next period ( ] )">›</button>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <label class="btn" title="Upload new month (U)">
+              <input type="file" id="file-upload" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              Upload month
+            </label>
+            <div class="menu">
+              <button class="btn btn-primary" id="btn-export" aria-haspopup="true" aria-expanded="false">Export ▾</button>
+              <div class="menu-pop" id="export-menu" role="menu" hidden>
+                <a role="menuitem" id="exp-xlsx" href="#">Excel close pack <small>.xlsx · 8 sheets</small></a>
+                <a role="menuitem" id="exp-html" href="#" target="_blank" rel="noopener">Printable report <small>HTML · save as PDF</small></a>
+                <button role="menuitem" id="exp-copy">Copy commentary <small>Markdown</small></button>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <nav class="tabs" role="tablist" id="tabs">
+          <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+          <button role="tab" data-tab="pnl">P&amp;L</button>
+          <button role="tab" data-tab="flux">Variances <span class="count" id="cnt-flux"></span></button>
+          <button role="tab" data-tab="anomalies">Anomalies <span class="count" id="cnt-anom"></span></button>
+          <button role="tab" data-tab="accounts">Accounts</button>
+          <button role="tab" data-tab="controls">Close &amp; controls</button>
+          <button role="tab" data-tab="enhance">Enhance</button>
+          <button role="tab" data-tab="history">History</button>
+          <span class="tab-ink" id="tab-ink" aria-hidden="true"></span>
+        </nav>
+
+        <div class="panels" id="panels">
+          <div class="panel" data-panel="overview" id="p-overview"></div>
+          <div class="panel" data-panel="pnl" id="p-pnl" hidden></div>
+          <div class="panel" data-panel="flux" id="p-flux" hidden></div>
+          <div class="panel" data-panel="anomalies" id="p-anomalies" hidden></div>
+          <div class="panel" data-panel="accounts" id="p-accounts" hidden></div>
+          <div class="panel" data-panel="controls" id="p-controls" hidden></div>
+          <div class="panel" data-panel="enhance" id="p-enhance" hidden></div>
+          <div class="panel" data-panel="history" id="p-history" hidden></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to load this month</div></div>
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <dialog class="palette" id="palette">
+    <input id="palette-input" placeholder="Type a command or search…" autocomplete="off" aria-label="Command">
+    <ul id="palette-list" role="listbox"></ul>
+  </dialog>
+
+  <dialog class="modal" id="modal-new">
+    <form method="dialog" id="form-new">
+      <h2>New workspace</h2>
+      <p class="muted">A workspace is your reusable report template: it remembers history, mappings, KPIs and commentary.</p>
+      <label class="field"><span>Company or entity name</span><input name="name" required maxlength="120" placeholder="e.g. Acme Ltd – UK entity"></label>
+      <div class="modal-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary">Create</button></div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

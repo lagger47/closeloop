@@ -1,0 +1,158 @@
+"""Synthetic but realistic demo ledger for a fictional B2B SaaS company.
+
+13 months of balanced trial balances with budget, seasonality, steady growth
+and a few planted issues in the latest month (legal spike, event spend, a
+missing accrual) so every feature of the report has something to show.
+"""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+
+import pandas as pd
+
+from .engine import shift_period
+
+COMPANY = "Halcyon Cloud Software (demo)"
+START = "2025-11"
+MONTHS = 13
+
+# code, name, department, category-ish, base monthly (positive natural), growth, noise
+PL_ACCOUNTS = [
+    ("4000", "Subscription Revenue", "", "rev", 420_000, 0.030, 0.010),
+    ("4100", "Professional Services Revenue", "", "rev", 38_000, 0.010, 0.120),
+    ("5000", "Hosting & Infrastructure", "Engineering", "exp", 52_000, 0.028, 0.040),
+    ("5100", "Customer Support Salaries", "Customer Success", "exp", 41_000, 0.015, 0.010),
+    ("5200", "Payment Processing Fees", "G&A", "exp", 12_500, 0.030, 0.030),
+    ("6000", "Salaries & Wages", "Engineering", "exp", 158_000, 0.012, 0.008),
+    ("6001", "Salaries & Wages - Sales", "Sales & Marketing", "exp", 64_000, 0.015, 0.010),
+    ("6010", "Employer Payroll Taxes", "G&A", "exp", 17_500, 0.012, 0.020),
+    ("6020", "Employee Benefits", "G&A", "exp", 21_000, 0.010, 0.020),
+    ("6030", "Sales Commissions", "Sales & Marketing", "exp", 23_000, 0.030, 0.090),
+    ("6100", "Advertising & Paid Search", "Sales & Marketing", "exp", 36_000, 0.020, 0.080),
+    ("6110", "Events & Sponsorships", "Sales & Marketing", "exp", 9_000, 0.000, 0.250),
+    ("6200", "Software Subscriptions", "Engineering", "exp", 14_200, 0.010, 0.020),
+    ("6300", "Office Rent", "G&A", "exp", 22_000, 0.000, 0.000),
+    ("6310", "Utilities", "G&A", "exp", 2_100, 0.000, 0.100),
+    ("6400", "Legal Fees", "G&A", "exp", 7_500, 0.000, 0.150),
+    ("6410", "Audit & Accounting Fees", "G&A", "exp", 5_000, 0.000, 0.050),
+    ("6500", "Travel & Meals", "Sales & Marketing", "exp", 8_800, 0.010, 0.180),
+    ("6600", "Insurance", "G&A", "exp", 3_400, 0.000, 0.000),
+    ("6700", "Depreciation Expense", "G&A", "exp", 6_200, 0.005, 0.000),
+    ("8000", "Interest Income", "", "rev", 1_900, 0.000, 0.050),
+    ("8100", "Interest Expense", "", "exp", 2_600, -0.005, 0.000),
+    ("9000", "Income Tax Expense", "", "tax", 0, 0, 0),
+]
+
+BS_ACCOUNTS = [
+    ("1000", "Operating Bank Account"), ("1010", "Savings - Money Market"), ("1100", "Accounts Receivable"),
+    ("1200", "Prepaid Expenses"), ("1600", "Computer Equipment"), ("1610", "Accumulated Depreciation"),
+    ("2000", "Accounts Payable"), ("2100", "Accrued Expenses"), ("2200", "Deferred Revenue"),
+    ("2600", "Term Loan"), ("3000", "Common Stock"), ("3100", "Retained Earnings"),
+]
+
+
+def generate(seed: int = 7, start: str = START, months: int = MONTHS) -> pd.DataFrame:
+    rng = random.Random(seed)
+    rows = []
+    cash, savings = 1_450_000.0, 2_000_000.0
+    equipment, accum_dep = 410_000.0, -96_000.0
+    loan = 350_000.0
+    common = 4_200_000.0
+    last = shift_period(start, months - 1)
+    for i in range(months):
+        p = shift_period(start, i)
+        season = 1.0 + (0.04 if p.endswith(("-12", "-06")) else 0.0)
+        pl_natural: dict[str, float] = {}
+        pl_budget: dict[str, float] = {}
+        for code, _name, _dept, kind, base, growth, noise in PL_ACCOUNTS:
+            if kind == "tax":
+                continue
+            trend = base * (1 + growth) ** i
+            val = trend * (1 + rng.gauss(0, noise)) * (season if kind == "rev" and code == "4000" else 1)
+            plan_growth = growth + (0.004 if kind == "rev" else 0.0)
+            budget = base * (1 + plan_growth) ** i * (1.02 if code in ("6100", "6110") else 1)
+            if p == last:  # planted month-end stories
+                if code == "6400":
+                    val = 46_850.0  # litigation spike -> anomaly + flux
+                if code == "6110":
+                    val = 31_000.0  # annual conference
+                if code == "5000":
+                    val *= 1.12  # infra migration overlap
+                if code == "6410":
+                    val = 0.0  # audit accrual forgotten -> dropped-account anomaly
+            pl_natural[code] = round(val, 2)
+            pl_budget[code] = round(budget, -2)
+        rev = sum(v for k, v in pl_natural.items() if _kind(k) == "rev")
+        exp = sum(v for k, v in pl_natural.items() if _kind(k) == "exp")
+        pretax = rev - exp
+        tax = round(max(0.0, pretax) * 0.21, 2)
+        pl_natural["9000"] = tax
+        pl_budget["9000"] = round(max(0.0, sum(v for k, v in pl_budget.items() if _kind(k) == "rev")
+                                       - sum(v for k, v in pl_budget.items() if _kind(k) == "exp")) * 0.21, -2)
+        ni = pretax - tax
+
+        # balance sheet roll-forward (natural signs)
+        ar = rev * 1.35 * (1 + rng.gauss(0, 0.04))
+        prepaid = 64_000 + rng.gauss(0, 4_000)
+        ap = exp * 0.32 * (1 + rng.gauss(0, 0.06))
+        accrued = 88_000 + rng.gauss(0, 6_000)
+        deferred = pl_natural["4000"] * 2.1
+        accum_dep -= pl_natural["6700"]
+        if i % 4 == 0:
+            equipment += 24_000
+        loan -= 5_000
+        cash += ni + pl_natural["6700"] + rng.gauss(-35_000, 9_000)
+
+        # debit-positive TB
+        for code, name, dept, kind, *_ in PL_ACCOUNTS:
+            v = pl_natural[code]
+            if code == "6410" and v == 0:
+                continue  # account simply absent from the export
+            sign = -1 if kind == "rev" else 1
+            rows.append((p, code, name, dept, round(sign * v, 2), round(sign * pl_budget[code], 2)))
+        bs = {"1000": cash, "1010": savings, "1100": ar, "1200": prepaid, "1600": equipment, "1610": accum_dep,
+              "2000": -ap, "2100": -accrued, "2200": -deferred, "2600": -loan, "3000": -common}
+        bs = {k: round(v, 2) for k, v in bs.items()}
+        pl_tb = sum(r[4] for r in rows if r[0] == p)
+        bs["3100"] = round(-(sum(bs.values()) + pl_tb), 2)  # retained earnings closes the TB
+        for code, name in BS_ACCOUNTS:
+            rows.append((p, code, name, "", bs[code], float("nan")))
+    return pd.DataFrame(rows, columns=["period", "account_code", "account_name", "department", "amount", "budget"])
+
+
+def _kind(code: str) -> str:
+    for c, _n, _d, kind, *_ in PL_ACCOUNTS:
+        if c == code:
+            return kind
+    return "bs"
+
+
+def write_samples(out_dir: str | Path, seed: int = 7) -> tuple[Path, Path]:
+    """Write the two files a new user would have: history (12 months with budget)
+    and the newest month in a *different* export layout (debit/credit, no period column)."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    df = generate(seed)
+    periods = sorted(df["period"].unique())
+    hist = df[df["period"] != periods[-1]].copy()
+    hist.columns = ["Period", "GL Account", "Account Name", "Department", "Net Amount", "Budget"]
+    hist_path = out / "history_with_budget.csv"
+    hist.to_csv(hist_path, index=False)
+
+    latest = df[df["period"] == periods[-1]].copy()
+    latest["Debit"] = latest["amount"].clip(lower=0).round(2)
+    latest["Credit"] = (-latest["amount"]).clip(lower=0).round(2)
+    latest = latest.rename(columns={"account_code": "Account", "account_name": "Description",
+                                    "department": "Cost Center", "budget": "Budget"})
+    latest = latest[["Account", "Description", "Cost Center", "Debit", "Credit", "Budget"]]
+    y, m = periods[-1].split("-")
+    latest_path = out / f"TB_{y}-{m}.xlsx"
+    with pd.ExcelWriter(latest_path, engine="openpyxl") as xw:
+        title = pd.DataFrame([[f"{COMPANY} - Trial Balance"], [f"Period ending {periods[-1]}"], [""]])
+        title.to_excel(xw, index=False, header=False, startrow=0)
+        latest.to_excel(xw, index=False, startrow=3)
+        pd.DataFrame([["Total", "", "", latest["Debit"].sum(), latest["Credit"].sum(), ""]]).to_excel(
+            xw, index=False, header=False, startrow=4 + len(latest))
+    return hist_path, latest_path
