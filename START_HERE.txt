@@ -1,0 +1,20 @@
+CloseLoop - month-end reporting on autopilot
+============================================
+
+1. Install Python 3.10 or newer (python.org). On Windows, tick "Add python.exe to PATH".
+2. Unzip this folder anywhere.
+3. Start it:
+     Windows:      double-click run.bat
+     Mac / Linux:  open a terminal in this folder and run  ./run.sh
+   The first start installs dependencies (about a minute). Your browser opens at
+   http://127.0.0.1:8000
+
+Try it:
+  - Click "Load the demo company" to see a close pack, receivables and payables.
+  - Or create a workspace and drop in a file from the samples folder
+    (TB_2026-11.xlsx, history_with_budget.csv, AR_open_items_2026-11.csv, AP_open_items_2026-11.csv).
+  - In the close pack, open the "My report" tab and upload samples/Management_Accounts_Oct-26.xlsx.
+  - Press "/" in any report to ask questions about the data.
+
+Your data stays on your machine, in closeloop.db in this folder.
+See README.md for details and the optional Hugging Face AI setup.
