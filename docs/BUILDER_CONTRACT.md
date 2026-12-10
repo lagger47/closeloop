@@ -150,3 +150,47 @@ one sheet per breakdown, Comparison (if any), Exceptions, Data (enriched table).
   one new customer, one paid off).
 - `Open_Invoices_Nov-26.xlsx`: invoice-level (Customer, Invoice No, Invoice Date, Due Date, Amount, Balance, Terms,
   Region).
+
+## Decisions
+
+Where the contract left room, the engine does the following:
+
+- **Roles constant.** `builder.ROLES` lists `{"key", "label"}` for the column-mapping dropdown.
+- **Sheet.** `sheet=None` picks the sheet with the most filled cells, because cover and notes sheets are small. If you name a sheet that does not exist, `IngestError` is raised.
+- **Dropped rows.** `dropped_rows` counts non-blank rows that were removed: total and subtotal rows, repeated header rows and trailing one-cell notes. Blank rows are not counted. A row counts as a total row only when it has no other text cell (or its label is exactly "Total" or "Grand total"), so a customer called "Total Wine & More" is kept.
+- **Frame attributes.** `df.attrs` carries `as_of` and `footer_totals` (the numbers on the dropped grand-total row). `run` adds a "Ties to the file's total row" check when the frame still has them.
+- **As-of date.** Titles are checked for a day-level date first. Numeric dates are read month-first unless the first number is over 12. A month-only title counts only next to words such as "as at", "period" or "ending". After that the filename is used, and a month means the last day of that month.
+- **Bucket headers.**
+  - "90+", "Over 90" and ">90" become [91, None]. ">=90" and "90 and over" become [90, None].
+  - "0-30" becomes [0, 30] and is not counted as past due. Only buckets whose lower bound is 1 or more count as overdue.
+  - Open headers such as "30 days" or "60 days" end one day before the next bucket starts.
+  - "Over N days" (`severe`) means bucket lower bound >= N for pre-bucketed files, and days > N for computed aging.
+- **Bucket keys.** Pre-bucketed files use a slug of the header (`1_30`, `90_plus`). Computed aging uses `current`, `d1_30` … `d121p`. Aging uses invoice date when there is no due date. In that case it measures age since the invoice, so the first band is "0-30" (within terms, not overdue) and there is no Current bucket.
+- **Weighted days.** For pre-bucketed files this is estimated from bucket midpoints (Current = 0, open-ended = lower bound + 30), and `aging.weighted_days_estimated` is true.
+- **Missing due dates.** A missing due date is taken as invoice date + 30 days, or as Current if there is no invoice date. A quality warning says so.
+- **as_of in run.** `recipe["as_of"]` is used first, then `df.attrs["as_of"]`, then the latest invoice or generic date, then today. Each fallback adds an info check. The effective value is written back to `result["recipe"]["as_of"]`.
+- **Comparison.** `compare.enabled` defaults to true, but a comparison happens only when `prior_df` is passed. The prior file must have the measure column (or the bucket columns). Otherwise a "Comparison skipped" warning is shown. The prior as-of comes from `prior_df.attrs`, else the month before.
+- **New, gone and movers.**
+  - `gone` means non-zero before and zero or absent now.
+  - `movers` holds the top `max(top_n, 10)` by |delta|, including new and gone keys.
+- **Single roles.** Only one column can hold `entity`, `amount`, `due_date`, `doc_date`, `doc_id`, `days`, `limit` or `total`. Extras are demoted: entity becomes category, dates become `date`, the rest become None.
+  - When a file has both Amount and Balance, Balance is the amount and Amount gets no role.
+  - A brief that assigns a role demotes the previous holder.
+  - A due date always beats invoice date or days as the aging basis.
+- **Credit limits.** Credit limits are compared only for the entity/primary dimension (summing limits by sales rep is meaningless). Breakdown rows for other dimensions have `limit: null`.
+- **Exceptions.** Exceptions are computed across all keys of the primary dimension, not only the top N. Insights about the worst-aged keys, limit breaches and keys newly over 90 days come from them, so they never miss a small customer. Reasons are "Slipped into N+ days", "Over credit limit", "Over N days", "Credit balance" and "Concentration".
+- **Briefs.**
+  - Filter values keep the user's casing, and matching is case-insensitive.
+  - Negative phrasing ("exclude rows where …") gives `!=` or `not in`.
+  - "buckets of N days" gives edges [0, N, 2N, 3N, 4N].
+  - On a pre-bucketed file, a bucket request is noted and ignored.
+  - Unknown clauses produce `Not understood: '<clause>'`. Unknown columns produce `Could not find a column called '<x>'`.
+- **Trend chart.** The monthly line chart uses a generic `date` column, or the invoice date only when aging is off.
+- **Extra keys (additive).**
+  - Charts: `horizontal`.
+  - Aging: bucket rows have `lo` and `hi`; the block also has `severe`, `severe_pct`, `weighted_days_estimated` and `as_of`.
+  - Comparison: `key`.
+  - Over-limit exceptions: `limit` and `utilisation`.
+  - Table: `total_rows` and `truncated`.
+  - Recipe columns: `bucket_range`.
+- **Excel.** The Aging sheet is written only when aging is on. Breakdown sheets are named "By <label>", cut to Excel's 31-character limit.
