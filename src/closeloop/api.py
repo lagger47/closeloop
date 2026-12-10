@@ -11,12 +11,13 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, assistant
 from . import template as tpl
 from .engine import DEFAULT_CHECKLIST, build_report
 from .export import to_excel, to_html
 from .formulas import FormulaError, parse
 from .ingest import IngestError, ingest_bytes, parse_period
+from .llm import get_provider
 from .mapping import CATEGORIES, OPEX_SUBCATEGORIES, validate_category
 from .sample_data import COMPANY, generate, register_snapshots
 from .store import NotFound, Store
@@ -61,6 +62,11 @@ class BindingIn(BaseModel):
     pct: bool = False
 
 
+class AskIn(BaseModel):
+    question: str = Field(min_length=0, max_length=1000)
+    period: str | None = None
+
+
 class ChecklistIn(BaseModel):
     done: bool
 
@@ -71,6 +77,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     app = FastAPI(title="CloseLoop", version=__version__,
                   description="Month-end close on autopilot: upload a trial balance, get the full management pack.")
     app.state.store = store
+    app.state.llm = get_provider()
 
     def ws_or_404(wid: str) -> dict:
         try:
@@ -394,6 +401,23 @@ def create_app(db_path: str | None = None) -> FastAPI:
         name = re.sub(r"[^A-Za-z0-9]+", "_", rendered["name"]).strip("_") or "report"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}_{rendered["period"]}.xlsx"'})
+
+    # ------------------------------------------------------------------ assistant
+    @app.get("/api/ai/status")
+    def ai_status():
+        p = app.state.llm
+        return {"enabled": p is not None, "provider": getattr(p, "kind", None), "model": getattr(p, "name", None),
+                "grounded": True}
+
+    @app.post("/api/workspaces/{wid}/ask")
+    def ask_endpoint(wid: str, body: AskIn):
+        r = make_report(wid, check_period(body.period) if body.period else None)
+        return assistant.ask(body.question, r, app.state.llm)
+
+    @app.get("/api/workspaces/{wid}/memo")
+    def memo_endpoint(wid: str, period: str | None = None):
+        r = make_report(wid, check_period(period) if period else None)
+        return assistant.memo(r, app.state.llm)
 
     @app.get("/api/workspaces/{wid}/audit")
     def audit(wid: str):
