@@ -17,8 +17,9 @@ from .export import to_excel, to_html
 from .formulas import FormulaError, parse
 from .ingest import IngestError, ingest_bytes, parse_period
 from .mapping import CATEGORIES, OPEX_SUBCATEGORIES, validate_category
-from .sample_data import COMPANY, generate
+from .sample_data import COMPANY, generate, register_snapshots
 from .store import NotFound, Store
+from .subledger import CHECKLISTS, build_subledger_report, detect_kind, ingest_docs, peek_headers
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
@@ -27,11 +28,13 @@ PERIOD_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 class WorkspaceIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap)$")
 
 
 class WorkspacePatch(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     settings: dict | None = None
+    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap)$")
 
 
 class MappingIn(BaseModel):
@@ -75,6 +78,18 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     def make_report(wid: str, period: str | None) -> dict:
         ws = ws_or_404(wid)
+        if ws["kind"] in ("ar", "ap"):
+            docs = store.get_docs(wid)
+            if docs.empty:
+                raise HTTPException(409, "Upload a file to build the first report.")
+            period = period or ws["latest_period"]
+            try:
+                return build_subledger_report(
+                    docs, period, kind=ws["kind"], settings=ws["settings"], notes=store.get_notes(wid, period),
+                    checklist_state=store.get_checklist(wid, period),
+                    ingest_warnings=store.period_warnings(wid, period), workspace_name=ws["name"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         lines = store.get_lines(wid)
         if lines.empty:
             raise HTTPException(409, "Upload a file to build the first report.")
@@ -110,7 +125,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.post("/api/workspaces", status_code=201)
     def create_ws(body: WorkspaceIn):
-        return store.create_workspace(body.name)
+        return store.create_workspace(body.name, kind=body.kind)
 
     @app.get("/api/workspaces/{wid}")
     def get_ws(wid: str):
@@ -120,6 +135,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def patch_ws(wid: str, body: WorkspacePatch):
         ws_or_404(wid)
         try:
+            if body.kind:
+                store.set_kind(wid, body.kind)
             return store.update_workspace(wid, body.name, body.settings)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -131,11 +148,35 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return Response(status_code=204)
 
     @app.post("/api/demo", status_code=201)
-    def demo():
-        ws = store.create_workspace(COMPANY)
-        df = generate()
-        store.save_lines(ws["id"], df, "demo-generator", [])
+    def demo(kind: str = "ledger"):
+        if kind == "ledger":
+            ws = store.create_workspace(COMPANY, kind="ledger")
+            store.save_lines(ws["id"], generate(), "demo-generator", [])
+        elif kind in ("ar", "ap"):
+            name = "Halcyon Cloud · Receivables (demo)" if kind == "ar" else "Halcyon Cloud · Payables (demo)"
+            ws = store.create_workspace(name, kind=kind)
+            store.save_docs(ws["id"], register_snapshots(kind), "demo-generator", [])
+        else:
+            raise HTTPException(422, "kind must be ledger, ar or ap")
         return store.get_workspace(ws["id"])
+
+    @app.get("/api/portfolio")
+    def portfolio():
+        """One line per workspace: the 'overall reports' command centre."""
+        out = []
+        for ws in store.list_workspaces():
+            if not ws["n_periods"]:
+                out.append({"id": ws["id"], "name": ws["name"], "kind": ws["kind"], "empty": True})
+                continue
+            try:
+                r = make_report(ws["id"], None)
+            except HTTPException:
+                continue
+            out.append({"id": ws["id"], "name": ws["name"], "kind": r.get("kind", "ledger"), "period": r["period"],
+                        "period_label": r["period_label"], "score": r["score"], "headline": r["narrative"]["headline"],
+                        "currency": r["workspace"]["currency"], "kpis": r["kpis"][:4],
+                        "alerts": sum(1 for c in r["checks"] if c["status"] in ("fail", "warn"))})
+        return out
 
     # ------------------------------------------------------------------ data
     @app.post("/api/workspaces/{wid}/upload")
@@ -146,17 +187,29 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(413, "File is larger than 25 MB.")
         if period:
             period = parse_period(period) or check_period(period)
+        fname = file.filename or "upload.csv"
+        kind, reason = ws["kind"], None
         try:
-            res = ingest_bytes(content, file.filename or "upload.csv", period=period)
+            if kind is None:
+                kind, reason = detect_kind(peek_headers(content, fname), fname)
+                store.set_kind(wid, kind)
+            if kind in ("ar", "ap"):
+                dres = ingest_docs(content, fname, period=period)
+                saved = store.save_docs(wid, dres.docs, fname, dres.warnings)
+                return {"periods": saved, "rows": int(len(dres.docs)), "column_map": dres.column_map, "kind": kind,
+                        "detected": reason, "warnings": dres.warnings, "sign_convention": None,
+                        "unmapped_accounts": [], "workspace": store.get_workspace(wid)}
+            res = ingest_bytes(content, fname, period=period)
         except IngestError as exc:
             raise HTTPException(422, str(exc)) from exc
-        saved = store.save_lines(wid, res.lines, file.filename or "upload", res.warnings, res.column_map)
+        saved = store.save_lines(wid, res.lines, fname, res.warnings, res.column_map)
         lines = store.get_lines(wid)
         from .engine import prepare
         prep = prepare(lines, ws["settings"], store.get_overrides(wid))
         unmapped = sorted({c for c, m in prep.mapping.items() if m.category == "unmapped"})
         return {
-            "periods": saved, "rows": int(len(res.lines)), "column_map": res.column_map,
+            "periods": saved, "rows": int(len(res.lines)), "column_map": res.column_map, "kind": "ledger",
+            "detected": reason,
             "warnings": res.warnings, "sign_convention": prep.sign_convention,
             "unmapped_accounts": unmapped, "workspace": store.get_workspace(wid),
         }
@@ -195,6 +248,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get("/api/workspaces/{wid}/accounts")
     def accounts(wid: str):
         ws = ws_or_404(wid)
+        if ws["kind"] in ("ar", "ap"):
+            return []
         lines = store.get_lines(wid)
         if lines.empty:
             return []
@@ -247,8 +302,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.put("/api/workspaces/{wid}/checklist/{period}/{key}")
     def set_checklist(wid: str, period: str, key: str, body: ChecklistIn):
-        ws_or_404(wid)
-        valid = {k for k, _, auto in DEFAULT_CHECKLIST if not auto}
+        ws = ws_or_404(wid)
+        items = CHECKLISTS[ws["kind"]] if ws["kind"] in ("ar", "ap") else DEFAULT_CHECKLIST
+        valid = {k for k, _, auto in items if not auto}
         if key not in valid:
             raise HTTPException(422, "Unknown or automatic checklist item")
         store.set_checklist(wid, check_period(period), key, body.done)

@@ -156,3 +156,95 @@ def write_samples(out_dir: str | Path, seed: int = 7) -> tuple[Path, Path]:
         pd.DataFrame([["Total", "", "", latest["Debit"].sum(), latest["Credit"].sum(), ""]]).to_excel(
             xw, index=False, header=False, startrow=4 + len(latest))
     return hist_path, latest_path
+
+
+# --------------------------------------------------------------------------- AR / AP demo registers
+
+CUSTOMERS = [
+    ("Northwind Retail Group", 2.0, 0), ("Bluefin Logistics", 1.6, 2), ("Cobalt Health Partners", 1.4, 18),
+    ("Juniper Foods Co.", 1.2, 4), ("Atlas Manufacturing", 1.8, 9), ("Meridian Bank", 2.4, 0),
+    ("Orchid Hospitality", 0.9, 35), ("Pinecrest Schools", 0.7, 12), ("Quarry Stone Ltd", 0.6, 60),
+    ("Redwood Media", 0.8, 6), ("Summit Outdoor", 1.0, 3), ("Tidewater Energy", 1.5, 22),
+    ("Umbra Design Studio", 0.4, 45), ("Vantage Telecom", 1.9, 1), ("Willow Pharmacy", 0.5, 8),
+    ("Keystone Insurance", 1.3, 0), ("Lumos Lighting", 0.6, 14), ("Harbor City Council", 1.1, 28),
+]
+VENDORS = [
+    ("Amazon Web Services", 3.0, 30), ("Gusto Payroll Services", 0.8, 15), ("WeWork Offices", 1.6, 30),
+    ("Salesforce", 1.2, 30), ("Delta Air Lines", 0.5, 30), ("Baker McKenzie LLP", 1.4, 45),
+    ("Staples Business", 0.2, 30), ("Comcast Business", 0.3, 30), ("PwC Advisory", 1.1, 45),
+    ("Snowflake", 0.9, 30), ("Zoom Video", 0.2, 30), ("Iron Mountain", 0.3, 30), ("Grainger Industrial", 0.4, 30),
+    ("Hilton Hotels", 0.4, 30), ("LinkedIn Ads", 0.7, 30),
+]
+
+
+def generate_register(kind: str = "ar", seed: int = 11) -> pd.DataFrame:
+    """Invoice/bill register (one row per document) with paid dates, Jan-Nov 2026.
+    Companies, people and amounts are fictional demo data."""
+    from datetime import date, timedelta
+
+    rng = random.Random(seed)
+    rows = []
+    parties = CUSTOMERS if kind == "ar" else VENDORS
+    n = 1000
+    for i, (name, size, behaviour) in enumerate(parties):
+        for m in range(1, 12):
+            for _ in range(1 + (size > 1.5) + (rng.random() < 0.3)):
+                d = date(2026, m, rng.randint(1, 28))
+                terms = 30 if kind == "ap" else (45 if i % 5 == 0 else 30)
+                if kind == "ap":
+                    terms = behaviour
+                amt = round(rng.lognormvariate(0, 0.35) * size * (9000 if kind == "ar" else 6000), 2)
+                due = d + timedelta(days=terms)
+                if kind == "ar":
+                    late = max(-5, rng.gauss(behaviour, 4 + behaviour * 0.2))
+                    if name == "Quarry Stone Ltd" and d >= date(2026, 6, 1):
+                        late = 10_000  # distressed: stopped paying
+                else:
+                    late = rng.choice([-3, 0, 0, 0, 2, 5]) + (25 if name == "Baker McKenzie LLP" else 0)
+                paid = due + timedelta(days=round(late)) if late < 5000 else None
+                n += 1
+                prefix = "INV" if kind == "ar" else "B"
+                rows.append({"counterparty": name, "doc_no": f"{prefix}-{n}", "doc_date": d, "due_date": due,
+                             "amount": amt, "paid_date": paid})
+    if kind == "ap":  # planted duplicate: same bill keyed twice with a reformatted number
+        src = next(r for r in rows if r["counterparty"] == "PwC Advisory" and r["doc_date"].month == 11)
+        dup = dict(src, doc_no=src["doc_no"].replace("-", ""), doc_date=src["doc_date"] + timedelta(days=2))
+        rows.append(dup)
+    return pd.DataFrame(rows)
+
+
+def register_snapshots(kind: str = "ar", seed: int = 11, months: tuple[str, ...] = (
+        "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11")) -> pd.DataFrame:
+    """Month-end snapshots as a finance team would export them: documents raised by the as-of date."""
+    from .subledger import DOC_COLUMNS, month_end
+
+    reg = generate_register(kind, seed)
+    frames = []
+    for p in months:
+        ao = month_end(p)
+        snap = reg[reg["doc_date"] <= ao].copy()
+        snap["paid_date"] = snap["paid_date"].map(lambda x, ao=ao: x if x is not None and x <= ao else None)
+        snap = snap[snap["paid_date"].isna() | (snap["paid_date"].map(lambda x, ao=ao: x is not None and (ao - x).days <= 120))]
+        snap["period"] = p
+        snap["open_amount"] = float("nan")
+        frames.append(snap[DOC_COLUMNS])
+    return pd.concat(frames, ignore_index=True)
+
+
+def write_register_sample(out_dir: str | Path, kind: str = "ar") -> Path:
+    """Latest snapshot as an export a controller would actually send (Excel-ish headers)."""
+    from .subledger import month_end
+
+    reg = generate_register(kind)
+    ao = month_end("2026-11")
+    reg = reg[reg["doc_date"] <= ao].copy()
+    reg["Open Amount"] = [0.0 if (p is not None and p <= ao) else a for p, a in zip(reg["paid_date"], reg["amount"], strict=True)]
+    reg = reg[reg["Open Amount"] != 0]
+    party = "Customer" if kind == "ar" else "Vendor"
+    doc = "Invoice #" if kind == "ar" else "Bill No"
+    out = pd.DataFrame({party: reg["counterparty"], doc: reg["doc_no"], "Invoice Date" if kind == "ar" else "Bill Date": reg["doc_date"],
+                        "Due Date": reg["due_date"], "Amount": reg["amount"], "Open Amount": reg["Open Amount"]})
+    path = Path(out_dir) / f"{'AR' if kind == 'ar' else 'AP'}_open_items_2026-11.csv"
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    out.to_csv(path, index=False)
+    return path

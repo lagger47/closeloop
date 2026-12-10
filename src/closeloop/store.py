@@ -31,6 +31,18 @@ CREATE TABLE IF NOT EXISTS lines (
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_lines_ws_period ON lines(workspace_id, period);
+CREATE TABLE IF NOT EXISTS docs (
+    workspace_id TEXT NOT NULL, period TEXT NOT NULL, counterparty TEXT NOT NULL, doc_no TEXT,
+    doc_date TEXT, due_date TEXT, amount REAL NOT NULL, open_amount REAL, paid_date TEXT,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_docs_ws_period ON docs(workspace_id, period);
+CREATE TABLE IF NOT EXISTS templates (
+    workspace_id TEXT PRIMARY KEY, name TEXT, spec TEXT NOT NULL, created_at TEXT NOT NULL,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE VIEW IF NOT EXISTS ws_periods AS
+    SELECT workspace_id, period FROM lines UNION SELECT workspace_id, period FROM docs;
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, period TEXT NOT NULL,
     filename TEXT, uploaded_at TEXT NOT NULL, row_count INTEGER, warnings TEXT,
@@ -83,6 +95,10 @@ class Store:
         if path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(workspaces)")}
+        if "kind" not in cols:  # migrate v1 databases
+            self._conn.execute("ALTER TABLE workspaces ADD COLUMN kind TEXT")
+            self._conn.commit()
 
     @contextmanager
     def tx(self):
@@ -98,23 +114,25 @@ class Store:
         self._conn.close()
 
     # ------------------------------------------------------------- workspaces
-    def create_workspace(self, name: str, settings: dict | None = None) -> dict:
+    def create_workspace(self, name: str, settings: dict | None = None, kind: str | None = None) -> dict:
         name = (name or "").strip()
         if not name:
             raise ValueError("Workspace name is required.")
         wid = uuid.uuid4().hex[:12]
         st = {**DEFAULT_SETTINGS, "company_name": name, **(settings or {})}
         with self.tx() as c:
-            c.execute("INSERT INTO workspaces (id, name, created_at, settings) VALUES (?,?,?,?)",
-                      (wid, name, _now(), json.dumps(st)))
+            if kind not in (None, "ledger", "ar", "ap"):
+                raise ValueError("Workspace type must be ledger, ar or ap.")
+            c.execute("INSERT INTO workspaces (id, name, created_at, settings, kind) VALUES (?,?,?,?,?)",
+                      (wid, name, _now(), json.dumps(st), kind))
             self._audit(c, wid, "workspace.created", name)
         return self.get_workspace(wid)
 
     def list_workspaces(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                """SELECT w.*, (SELECT COUNT(DISTINCT period) FROM lines l WHERE l.workspace_id = w.id) AS n_periods,
-                          (SELECT MAX(period) FROM lines l WHERE l.workspace_id = w.id) AS latest_period
+                """SELECT w.*, (SELECT COUNT(DISTINCT period) FROM ws_periods l WHERE l.workspace_id = w.id) AS n_periods,
+                          (SELECT MAX(period) FROM ws_periods l WHERE l.workspace_id = w.id) AS latest_period
                    FROM workspaces w ORDER BY created_at DESC"""
             ).fetchall()
         return [self._ws(r) for r in rows]
@@ -122,8 +140,8 @@ class Store:
     def get_workspace(self, wid: str) -> dict:
         with self._lock:
             r = self._conn.execute(
-                """SELECT w.*, (SELECT COUNT(DISTINCT period) FROM lines l WHERE l.workspace_id = w.id) AS n_periods,
-                          (SELECT MAX(period) FROM lines l WHERE l.workspace_id = w.id) AS latest_period
+                """SELECT w.*, (SELECT COUNT(DISTINCT period) FROM ws_periods l WHERE l.workspace_id = w.id) AS n_periods,
+                          (SELECT MAX(period) FROM ws_periods l WHERE l.workspace_id = w.id) AS latest_period
                    FROM workspaces w WHERE id = ?""", (wid,)).fetchone()
         if not r:
             raise NotFound(wid)
@@ -134,7 +152,14 @@ class Store:
         return {"id": r["id"], "name": r["name"], "created_at": r["created_at"],
                 "settings": {**DEFAULT_SETTINGS, **json.loads(r["settings"] or "{}")},
                 "column_map": json.loads(r["column_map"]) if r["column_map"] else None,
-                "n_periods": r["n_periods"], "latest_period": r["latest_period"]}
+                "n_periods": r["n_periods"], "latest_period": r["latest_period"], "kind": r["kind"]}
+
+    def set_kind(self, wid: str, kind: str) -> None:
+        if kind not in ("ledger", "ar", "ap"):
+            raise ValueError("Workspace type must be ledger, ar or ap.")
+        with self.tx() as c:
+            c.execute("UPDATE workspaces SET kind = ? WHERE id = ?", (kind, wid))
+            self._audit(c, wid, "workspace.type", kind)
 
     def update_workspace(self, wid: str, name: str | None = None, settings: dict | None = None) -> dict:
         ws = self.get_workspace(wid)
@@ -189,6 +214,56 @@ class Store:
         df["budget"] = df["budget"].astype("float64")
         return df
 
+    def save_docs(self, wid: str, docs: pd.DataFrame, filename: str, warnings: list[str]) -> list[str]:
+        self.get_workspace(wid)
+        periods = sorted(docs["period"].unique().tolist())
+
+        def d(x):
+            return None if x is None or (isinstance(x, float) and pd.isna(x)) else str(x)[:10]
+
+        def f(x):
+            return None if x is None or pd.isna(x) else float(x)
+
+        recs = [(wid, r.period, str(r.counterparty), "" if pd.isna(r.doc_no) else str(r.doc_no), d(r.doc_date),
+                 d(r.due_date), float(r.amount), f(r.open_amount), d(r.paid_date)) for r in docs.itertuples(index=False)]
+        with self.tx() as c:
+            for p in periods:
+                replaced = c.execute("DELETE FROM docs WHERE workspace_id = ? AND period = ?", (wid, p)).rowcount
+                n = int((docs["period"] == p).sum())
+                c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
+                          "VALUES (?,?,?,?,?,?)", (wid, p, filename, _now(), n, json.dumps(warnings)))
+                self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{p} from {filename} ({n} rows)")
+            c.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?)", recs)
+        return periods
+
+    def get_docs(self, wid: str) -> pd.DataFrame:
+        from datetime import date as _date
+
+        self.get_workspace(wid)
+        with self._lock:
+            df = pd.read_sql_query("SELECT period, counterparty, doc_no, doc_date, due_date, amount, open_amount, paid_date "
+                                   "FROM docs WHERE workspace_id = ? ORDER BY period, doc_date", self._conn, params=(wid,))
+        for c in ("doc_date", "due_date", "paid_date"):
+            df[c] = df[c].map(lambda x: _date.fromisoformat(x) if isinstance(x, str) and x else None).astype(object)
+        df["open_amount"] = df["open_amount"].astype("float64")
+        return df
+
+    # ------------------------------------------------------------- templates
+    def save_template(self, wid: str, name: str, spec: dict) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO templates VALUES (?,?,?,?)", (wid, name, json.dumps(spec), _now()))
+            self._audit(c, wid, "template.saved", name)
+
+    def get_template(self, wid: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT name, spec, created_at FROM templates WHERE workspace_id = ?", (wid,)).fetchone()
+        return None if not r else {"name": r["name"], "created_at": r["created_at"], **json.loads(r["spec"])}
+
+    def delete_template(self, wid: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM templates WHERE workspace_id = ?", (wid,))
+            self._audit(c, wid, "template.deleted", "")
+
     def list_periods(self, wid: str) -> list[dict]:
         self.get_workspace(wid)
         with self._lock:
@@ -196,7 +271,7 @@ class Store:
                 """SELECT u.period, u.filename, u.uploaded_at, u.row_count, u.warnings FROM uploads u
                    JOIN (SELECT period, MAX(id) AS mid FROM uploads WHERE workspace_id = ? GROUP BY period) x
                      ON u.id = x.mid
-                   WHERE u.period IN (SELECT DISTINCT period FROM lines WHERE workspace_id = ?)
+                   WHERE u.period IN (SELECT DISTINCT period FROM ws_periods WHERE workspace_id = ?)
                    ORDER BY u.period""", (wid, wid)).fetchall()
         return [{"period": r["period"], "filename": r["filename"], "uploaded_at": r["uploaded_at"],
                  "row_count": r["row_count"], "warnings": json.loads(r["warnings"] or "[]")} for r in rows]
@@ -210,6 +285,7 @@ class Store:
     def delete_period(self, wid: str, period: str) -> None:
         with self.tx() as c:
             n = c.execute("DELETE FROM lines WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
+            n += c.execute("DELETE FROM docs WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
             if not n:
                 raise NotFound(period)
             self._audit(c, wid, "period.deleted", period)
