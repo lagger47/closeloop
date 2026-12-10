@@ -12,3 +12,6 @@ htmlcov/
 dist/
 build/
 test-results/
+
+.claude/
+*.log

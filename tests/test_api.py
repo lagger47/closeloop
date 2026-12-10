@@ -161,3 +161,20 @@ def test_portfolio_lists_every_kind(client):
     assert sorted(x["kind"] for x in p if not x.get("empty")) == ["ap", "ar", "ledger"]
     assert any(x.get("empty") for x in p)
     assert all(0 <= x["score"]["value"] <= 100 for x in p if not x.get("empty"))
+
+
+def test_group_rollup_combines_ar_and_ap_into_cash_outlook(client):
+    for k in ("ledger", "ar", "ap"):
+        client.post(f"/api/demo?kind={k}")
+    [g] = client.get("/api/group").json()
+    assert g["currency"] == "USD" and len(g["entities"]) == 3
+    assert g["has_ledger"] and g["has_ar"] and g["has_ap"]
+    w = g["weeks"]
+    assert abs(sum(x["inflow"] - x["outflow"] for x in w) - g["net_4w"]) < 0.01
+    assert abs(w[-1]["cumulative"] - g["net_4w"]) < 0.01
+    assert abs(g["ending_cash_4w"] - (g["cash"] + g["net_4w"])) < 0.01
+    assert g["headline"].startswith("Group:")
+
+
+def test_group_empty(client):
+    assert client.get("/api/group").json() == []

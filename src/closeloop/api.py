@@ -16,6 +16,7 @@ from . import template as tpl
 from .engine import DEFAULT_CHECKLIST, build_report
 from .export import to_excel, to_html
 from .formulas import FormulaError, parse
+from .group import build_group
 from .ingest import IngestError, ingest_bytes, parse_period
 from .llm import get_provider
 from .mapping import CATEGORIES, OPEX_SUBCATEGORIES, validate_category
@@ -191,6 +192,19 @@ def create_app(db_path: str | None = None) -> FastAPI:
                         "currency": r["workspace"]["currency"], "kpis": r["kpis"][:4],
                         "alerts": sum(1 for c in r["checks"] if c["status"] in ("fail", "warn"))})
         return out
+
+    @app.get("/api/group")
+    def group():
+        """Roll-up across workspaces: totals and a four-week net cash outlook per currency."""
+        reports = []
+        for ws in store.list_workspaces():
+            if not ws["n_periods"]:
+                continue
+            try:
+                reports.append(make_report(ws["id"], None))
+            except HTTPException:
+                continue
+        return build_group(reports)
 
     # ------------------------------------------------------------------ data
     @app.post("/api/workspaces/{wid}/upload")

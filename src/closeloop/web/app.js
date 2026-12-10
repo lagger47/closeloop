@@ -870,7 +870,8 @@ async function openHome() {
   showView("home"); state.ws = null; state.report = null; renderSidebar(); setHash();
   const el = $("#view-home");
   el.innerHTML = '<div class="home"><div class="skel" style="height:40px;width:40%"></div><div class="skel" style="height:220px;margin-top:20px"></div></div>';
-  const [items, ai] = await Promise.all([api("/api/portfolio"), api("/api/ai/status").catch(() => ({ enabled: false }))]);
+  const [items, ai, groups] = await Promise.all([api("/api/portfolio"), api("/api/ai/status").catch(() => ({ enabled: false })), api("/api/group").catch(() => [])]);
+  const multi = groups.filter((g) => g.entities.length > 1);
   if (!items.length) { showView("welcome"); return; }
   const avg = Math.round(items.filter((i) => !i.empty).reduce((a, i) => a + i.score.value, 0) / Math.max(1, items.filter((i) => !i.empty).length));
   const alerts = items.reduce((a, i) => a + (i.alerts || 0), 0);
@@ -878,14 +879,55 @@ async function openHome() {
     <header class="home-head"><div><p class="eyebrow">Command centre</p><h1>Every report, one view</h1>
       <p class="muted">${items.length} workspace${items.length > 1 ? "s" : ""} · average close confidence <b>${avg}</b> · ${alerts ? `<b>${alerts}</b> open check${alerts > 1 ? "s" : ""}` : "no open checks"} · assistant: ${ai.enabled ? `${esc(ai.model)} (verified)` : "offline engine (verified)"}</p></div>
       <div style="display:flex;gap:8px"><button class="btn" id="home-new">New workspace</button></div></header>
+    ${multi.map(groupStrip).join("")}
     <div class="port-grid">${items.map((i) => i.empty ? `<button class="port-card empty" data-id="${i.id}"><span class="kind-badge k-${i.kind || "none"}">${esc(KIND_LABEL[i.kind] || "Not set")}</span><h3>${esc(i.name)}</h3><p class="muted">No data yet. Drop a file to start.</p></button>` : `
       <button class="port-card" data-id="${i.id}">
         <div class="port-top"><div><span class="kind-badge k-${i.kind}">${esc(KIND_LABEL[i.kind])}</span><h3>${esc(i.name)}</h3><p class="muted">${esc(i.period_label)}${i.alerts ? ` · <span class="chip warn">! ${i.alerts} check${i.alerts > 1 ? "s" : ""}</span>` : ""}</p></div>${ring(i.score.value, 64)}</div>
         <p class="port-head">${esc(i.headline)}</p>
         <div class="port-kpis">${i.kpis.map((k) => `<div><small>${esc(k.label)}</small><b>${fmtVal(k.value, k.format, { compact: true })}</b>${k.delta !== null && k.delta !== undefined ? `<span class="delta ${tone(k.delta, k.polarity)}">${arrow(k.delta)} ${k.format === "pct" ? bps(k.delta) : k.delta_pct !== null && k.delta_pct !== undefined ? pct(k.delta_pct, true) : fmtVal(k.delta, k.format, { delta: true, compact: true })}</span>` : ""}</div>`).join("")}</div>
       </button>`).join("")}</div></div>`;
+  $$("[data-cashflow]", el).forEach((c) => cashFlowChart(c, multi[+c.dataset.cashflow]));
   $$(".port-card", el).forEach((c) => c.addEventListener("click", () => { state.tab = "overview"; openWorkspace(c.dataset.id); }));
   $("#home-new", el).addEventListener("click", newWorkspace);
+}
+
+function groupStrip(g, idx) {
+  const sym0 = SYMBOLS[g.currency] ?? "";
+  const mm = (v) => (v === null || v === undefined ? "–" : money(v, { compact: true }).replace(sym(), sym0));
+  const tiles = [];
+  if (g.has_ledger) tiles.push(["Revenue", mm(g.revenue)], ["EBITDA", mm(g.ebitda)], ["Cash", mm(g.cash)]);
+  if (g.has_ar) tiles.push(["Receivables", mm(g.receivables), `${mm(g.receivables_overdue)} overdue`]);
+  if (g.has_ap) tiles.push(["Payables", mm(g.payables), `${mm(g.payables_overdue)} overdue`]);
+  if (g.net_4w !== null) tiles.push(["Net cash, next 4 weeks", (g.net_4w >= 0 ? "+" : "") + mm(g.net_4w), g.ending_cash_4w !== null ? `cash heading to ${mm(g.ending_cash_4w)}` : ""]);
+  return `<section class="group card">
+    <div class="card-head"><div><h3>Group snapshot · ${esc(g.currency)}</h3><p class="sub">${g.entities.length} reports rolled up · ${esc(g.periods.map(periodLabel).join(", "))}</p></div></div>
+    <p class="group-head">${esc(g.headline)}</p>
+    <div class="group-tiles">${tiles.map(([l, v, t]) => `<div><small>${esc(l)}</small><b>${esc(v)}</b>${t ? `<span class="muted">${esc(t)}</span>` : ""}</div>`).join("")}</div>
+    ${g.net_4w !== null ? `<div class="group-cf"><div class="muted" style="font-size:12.5px;margin-bottom:6px">Expected cash in (receivables) and out (payables) by week</div><div data-cashflow="${idx}"></div></div>` : ""}
+  </section>`;
+}
+
+function cashFlowChart(el, g) {
+  const weeks = g.weeks, W = Math.max(360, Math.min(1100, el.clientWidth || 720)), H = 200, m = { l: 58, r: 12, t: 10, b: 38 };
+  const vals = weeks.flatMap((w) => [w.inflow, -w.outflow]);
+  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const y = (v) => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
+  const fv = (v, signed = false) => money(v, { compact: true, signed }).replace(sym(), SYMBOLS[g.currency] ?? "");
+  const bw = (W - m.l - m.r) / weeks.length, bar = Math.min(34, bw * 0.26);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly expected cash in and out"><g class="grid">`;
+  ticks.forEach((t) => { svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}" class="${t === 0 ? "base" : ""}"/><text x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end">${fv(t)}</text>`; });
+  svg += "</g>";
+  weeks.forEach((w, i) => {
+    const cx = m.l + bw * i + bw / 2;
+    const rect = (x, v, fill, lbl) => `<rect class="cf" data-tip="${esc(lbl)}" x="${x}" y="${Math.min(y(0), y(v))}" width="${bar}" height="${Math.max(1, Math.abs(y(v) - y(0)))}" rx="3" fill="${fill}"/>`;
+    svg += rect(cx - bar - 1, w.inflow, "var(--s1)", `${w.label}: in ${fv(w.inflow)}`) + rect(cx + 1, -w.outflow, "var(--s2)", `${w.label}: out ${fv(w.outflow)}`);
+    svg += `<text x="${cx}" y="${H - m.b + 16}" text-anchor="middle">${esc(w.label)}${w.start ? " · " + esc(w.start.slice(5)) : ""}</text>`;
+    svg += `<text x="${cx}" y="${H - m.b + 31}" text-anchor="middle" class="lbl">net ${fv(w.net, true)}</text>`;
+  });
+  svg += "</svg>";
+  el.innerHTML = `<div class="legend"><span><i class="sq" style="background:var(--s1)"></i>Cash in · receivables</span><span><i class="sq" style="background:var(--s2)"></i>Cash out · payables</span></div><div class="chart">${svg}</div>`;
+  $$(".cf", el).forEach((r) => { r.addEventListener("mousemove", (e) => showTip(esc(r.dataset.tip), e.clientX, e.clientY)); r.addEventListener("mouseleave", hideTip); });
 }
 
 /* ------------------------------------------------------------------ chat */
