@@ -297,3 +297,112 @@ def write_team_report_sample(out_dir: str | Path) -> Path:
     path = out / "Management_Accounts_Oct-26.xlsx"
     pd.DataFrame(rows).to_excel(path, index=False, header=False)
     return path
+
+
+# --------------------------------------------------------------------------- bank reconciliation demo
+
+BANK_CUSTOMERS = ["Northwind Retail Group", "Bluefin Logistics", "Cobalt Health Partners", "Juniper Foods Co.",
+                  "Atlas Manufacturing", "Orchid Hospitality", "Pinecrest Schools", "Redwood Media",
+                  "Summit Outdoor", "Tidewater Energy", "Willow Pharmacy", "Lumos Lighting"]
+BANK_VENDORS = ["Brightline Office Supply", "Cloudrift Hosting", "Mapleleaf Facilities", "Quillstone Insurance",
+                "Ridgeway Travel Co", "Tallowmere Software", "Fernhill Marketing", "Corvid Data Services",
+                "Larkspur Cleaning", "Oakbridge Recruiting"]
+
+
+def generate_bank_sample(seed: int = 11) -> tuple[bytes, bytes]:
+    """November 2026 operating-account bank statement and GL cash detail for the demo company.
+
+    Returns ``(bank_csv_bytes, gl_csv_bytes)``. Planted reconciling items: two outstanding cheques,
+    a deposit in transit on 30 Nov, a batched deposit (one bank line = three GL receipts), a monthly
+    bank fee and interest not in the GL, a reference-format difference (INV-1042 vs inv1042), card
+    settlements that reach the bank three days after the GL, a legal retainer that only matches on
+    description, and a 1,250.00 payment keyed in the GL as 1,520.00 (difference 270.00).
+    All names are fictional."""
+    from datetime import date, timedelta
+
+    rng = random.Random(seed)
+    opening = 1_450_000.00
+    bank: list[tuple] = []  # (date, amount +in/-out, description, reference)
+    gl: list[tuple] = []  # (date, amount debit+/credit-, memo, je ref)
+    used: set[float] = set()
+
+    def amt(lo: float, hi: float) -> float:
+        while True:
+            a = round(rng.uniform(lo, hi), 2)
+            if a not in used and round(a * 100) % 100:
+                used.add(a)
+                return a
+
+    def day(lo: int = 2, hi: int = 27) -> date:
+        return date(2026, 11, rng.randint(lo, hi))
+
+    # customer receipts by ACH, matched on invoice reference
+    for i in range(48):
+        d, a = day(), amt(1_800, 42_000)
+        cust = BANK_CUSTOMERS[i % len(BANK_CUSTOMERS)]
+        inv = f"INV-{1001 + i}"
+        bank.append((d, a, f"ACH CREDIT {cust.upper()}", inv))
+        gl.append((d, a, f"Receipt - {cust}", "inv1042" if inv == "INV-1042" else inv))
+    # vendor payments: some carry the payment reference to the bank, some don't
+    for i in range(34):
+        d, a = day(), amt(450, 28_000)
+        vend = BANK_VENDORS[i % len(BANK_VENDORS)]
+        ref = f"PAY-{2001 + i}"
+        bank.append((d, -a, f"ACH DEBIT {vend.upper()}", ref if i % 3 else ""))
+        gl.append((d - timedelta(days=rng.choice([0, 0, 1])), -a, f"Payment - {vend}", ref))
+    # card settlements land in the bank three days after the GL entry
+    for i in range(20):
+        d, a = day(1, 27), amt(3_000, 19_000)
+        bank.append((d + timedelta(days=3), a, "CARD SETTLEMENT HALCYON MERCHANT SVCS", f"STL{88100 + i}"))
+        gl.append((d, a, f"Card receipts batch {d:%d %b}", f"CARD-{d:%m%d}-{i}"))
+    # payroll and a savings sweep
+    for d, a in ((date(2026, 11, 13), amt(180_000, 200_000)), (date(2026, 11, 27), amt(180_000, 200_000))):
+        bank.append((d, -a, "PAYROLL HALCYON CLOUD SOFTWARE", f"PR{d:%m%d}"))
+        gl.append((d, -a, "Payroll net pay", f"PR{d:%m%d}"))
+    sweep = amt(90_000, 110_000)
+    bank.append((date(2026, 11, 16), -sweep, "TRANSFER TO SAVINGS 4471", ""))
+    gl.append((date(2026, 11, 16), -sweep, "Transfer to money market", "TRF-1116"))
+    # cheques: four clear (bank shows the zero-padded number), two are still outstanding
+    for i, (issued, clears) in enumerate([(3, 9), (6, 12), (10, 17), (14, 23), (26, None), (28, None)]):
+        a, no = amt(600, 9_500), 4501 + i
+        vend = BANK_VENDORS[(i + 3) % len(BANK_VENDORS)]
+        gl.append((date(2026, 11, issued), -a, f"Cheque {no} - {vend}", str(no)))
+        if clears:
+            bank.append((date(2026, 11, clears), -a, "CHEQUE PAID", f"{no:06d}"))
+    # deposit in transit: banked after the cut-off
+    gl.append((date(2026, 11, 30), 18_400.00, "Receipt - Meridian Schools Trust", "INV-1099"))
+    # batched deposit: three customer cheques paid in together
+    parts = [amt(2_000, 9_000) for _ in range(3)]
+    for k, (cust, a) in enumerate(zip(("Harbor City Council", "Keystone Assurance", "Vantage Telecom"), parts,
+                                      strict=True)):
+        gl.append((date(2026, 11, 18 + (k == 2)), a, f"Cheque received - {cust}", f"RC-{301 + k}"))
+    bank.append((date(2026, 11, 19), round(sum(parts), 2), "COUNTER DEPOSIT BRANCH 112", "DEP 0559"))
+    # legal retainer: bank posts 8 days after the GL, no shared reference, description matches
+    ret = amt(5_000, 6_000)
+    gl.append((date(2026, 11, 5), -ret, "Kestrel Legal LLP retainer November", "JE-7781"))
+    bank.append((date(2026, 11, 13), -ret, "KESTREL LEGAL LLP RETAINER", "KL112026"))
+    # bank-only items
+    bank.append((date(2026, 11, 30), -85.00, "MONTHLY ACCOUNT SERVICE FEE", ""))
+    bank.append((date(2026, 11, 30), 412.37, "INTEREST PAID", ""))
+    # transposition: paid 1,250.00, keyed in the GL as 1,520.00
+    bank.append((date(2026, 11, 20), -1_250.00, "ACH DEBIT LARKSPUR CLEANING", "PAY-2101"))
+    gl.append((date(2026, 11, 20), -1_520.00, "Payment - Larkspur Cleaning", "PAY-2101"))
+
+    bank.sort(key=lambda r: r[0])
+    gl.sort(key=lambda r: r[0])
+    bal = opening
+    b_rows = []
+    for d, a, desc, ref in bank:
+        bal = round(bal + a, 2)
+        b_rows.append([d.strftime("%d/%m/%Y"), desc, ref, f"{-a:,.2f}" if a < 0 else "",
+                       f"{a:,.2f}" if a > 0 else "", f"{bal:,.2f}"])
+    b_df = pd.DataFrame(b_rows, columns=["Date", "Narrative", "Reference", "Money out", "Money in", "Balance"])
+    head = f"{COMPANY} - Operating account ****4410\nStatement period: 01/11/2026 to 30/11/2026\n\n"
+    bank_csv = (head + b_df.to_csv(index=False)).encode("utf-8")
+
+    g_rows = [["2026-10-31", "OB", "Opening balance", f"{opening:.2f}", ""]]
+    for d, a, memo, ref in gl:
+        g_rows.append([d.isoformat(), ref, memo, f"{a:.2f}" if a > 0 else "", f"{-a:.2f}" if a < 0 else ""])
+    g_df = pd.DataFrame(g_rows, columns=["Posting Date", "JE Ref", "Memo", "Debit", "Credit"])
+    gl_csv = g_df.to_csv(index=False).encode("utf-8")
+    return bank_csv, gl_csv
