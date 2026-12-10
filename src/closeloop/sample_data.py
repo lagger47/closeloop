@@ -297,3 +297,123 @@ def write_team_report_sample(out_dir: str | Path) -> Path:
     path = out / "Management_Accounts_Oct-26.xlsx"
     pd.DataFrame(rows).to_excel(path, index=False, header=False)
     return path
+
+
+# --------------------------------------------------------------------------- Report Builder aging samples
+
+AGING_COMPANY = "Halcyon Cloud Software (demo)"
+AGING_REPS = ["Priya Natarajan", "Marcus Webb", "Elena Duarte", "Tom Okafor", "Sofia Lindqvist"]
+AGING_REGIONS = ["North America", "EMEA", "APAC", "LATAM"]
+AGING_CUSTOMERS = [
+    "Northwind Retail Group", "Bluefin Logistics", "Cobalt Health Partners", "Atlas Manufacturing",
+    "Meridian Bank", "Orchid Hospitality", "Pinecrest Schools", "Quarry Stone Ltd", "Redwood Media",
+    "Summit Outdoor", "Tidewater Energy", "Umbra Design Studio", "Vantage Telecom", "Willow Pharmacy",
+    "Keystone Insurance", "Lumos Lighting", "Harbor City Council", "Brightwater Logistics",
+    "Oakridge Analytics", "Granite Peak Mining", "Silverline Rail", "Copperleaf Farms", "Ember Robotics",
+    "Foxglove Cosmetics", "Glacier Water Co", "Hollow Pine Furniture", "Ironbark Construction",
+    "Jadeport Shipping", "Kestrel Aviation", "Larkspur Hotels", "Marigold Bakeries", "Nimbus Software",
+    "Opal Dental Group", "Paragon Legal LLP", "Quill & Ink Publishing", "Riverbend Clinics",
+    "Saffron Restaurants", "Thistle Textiles", "Upland Wineries",
+]
+AGING_BUCKETS = ["Current", "1-30", "31-60", "61-90", "90+"]
+# Planted month-end stories so the report has something to find.
+AGING_PLANTED = {
+    "slipped_90": "Quarry Stone Ltd",        # 61-90 in October rolls into 90+ in November
+    "over_limit": "Brightwater Logistics",   # balance goes above its credit limit
+    "new": "Juniper Health Partners",        # only in November
+    "paid_off": "Oakridge Analytics",        # only in October, fully paid in November
+}
+
+
+def _aging_rows(seed: int) -> dict[str, dict]:
+    """Per-customer October and November bucket amounts, rep, region and credit limit."""
+    rng = random.Random(seed)
+    rows: dict[str, dict] = {}
+    for i, name in enumerate(AGING_CUSTOMERS):
+        size = rng.choice([8_000, 15_000, 25_000, 40_000, 60_000])
+        chronic = name in ("Orchid Hospitality", "Umbra Design Studio")  # old debt in both months
+        months = {}
+        for m in ("oct", "nov"):
+            cur = round(size * rng.uniform(0.5, 1.0), 2)
+            d30 = round(size * rng.uniform(0.0, 0.35), 2) if rng.random() < 0.7 else 0.0
+            d60 = round(size * rng.uniform(0.0, 0.15), 2) if rng.random() < 0.3 else 0.0
+            d90 = round(size * 0.2, 2) if chronic else 0.0
+            d90p = round(size * (0.25 if m == "oct" else 0.3), 2) if chronic else 0.0
+            months[m] = [cur, d30, d60, d90, d90p]
+        rows[name] = {"rep": AGING_REPS[i % len(AGING_REPS)], "region": AGING_REGIONS[(i * 3) % 4],
+                      "limit": float(round(size * 2.0, -3)), **months}
+    q = rows["Quarry Stone Ltd"]
+    q["limit"] = 60_000.0
+    q["oct"], q["nov"] = [4_150.0, 6_300.0, 9_800.0, 22_150.0, 0.0], [0.0, 1_200.0, 0.0, 9_800.0, 22_150.0]
+    b = rows["Brightwater Logistics"]
+    b["limit"] = 50_000.0
+    b["oct"], b["nov"] = [28_400.0, 9_600.0, 4_000.0, 0.0, 0.0], [38_750.0, 18_200.0, 4_300.0, 0.0, 0.0]
+    rows["Oakridge Analytics"]["oct"] = [14_200.0, 9_500.0, 0.0, 0.0, 0.0]
+    rows["Oakridge Analytics"]["nov"] = None
+    rows["Juniper Health Partners"] = {"rep": "Elena Duarte", "region": "EMEA", "limit": 75_000.0,
+                                       "oct": None, "nov": [31_500.0, 0.0, 0.0, 0.0, 0.0]}
+    return rows
+
+
+def _write_aging_summary(path: Path, title: str, as_at: str, rows: dict[str, dict], month: str) -> None:
+    head = ["Customer", "Sales Rep", "Region", "Credit Limit", *AGING_BUCKETS, "Total"]
+    body = []
+    for name in sorted(rows):
+        r = rows[name]
+        if r[month] is not None:
+            body.append([name, r["rep"], r["region"], r["limit"], *r[month], round(sum(r[month]), 2)])
+    totals = ["TOTAL", None, None, None] + [round(sum(x[j] for x in body), 2) for j in range(4, len(head))]
+    grid = [[title], [f"As at {as_at}"], [], head, *body, totals]
+    pd.DataFrame(grid).to_excel(path, index=False, header=False)
+
+
+def _write_open_invoices(path: Path, rows: dict[str, dict], seed: int) -> None:
+    """Invoice-level file whose due dates reproduce the November bucket totals exactly."""
+    from datetime import date, timedelta
+
+    rng = random.Random(seed)
+    as_of = date(2026, 11, 30)
+    ranges = [(-29, 0), (1, 30), (31, 60), (61, 90), (91, 200)]
+    out, n = [], 51000
+    for name in sorted(rows):
+        r = rows[name]
+        if r["nov"] is None:
+            continue
+        for amount, (lo, hi) in zip(r["nov"], ranges, strict=True):
+            if amount <= 0:
+                continue
+            parts = rng.randint(1, 3) if amount > 5_000 else 1
+            cuts = sorted(rng.uniform(0.2, 0.8) for _ in range(parts - 1))
+            pieces = [round(amount * (b - a), 2) for a, b in zip([0.0, *cuts], [*cuts, 1.0], strict=True)]
+            pieces[-1] = round(amount - sum(pieces[:-1]), 2)
+            for bal in pieces:
+                n += 1
+                terms = 45 if r["region"] == "EMEA" else 30
+                due = as_of - timedelta(days=rng.randint(lo, hi))
+                original = bal if rng.random() < 0.8 else round(bal * rng.uniform(1.1, 1.6), 2)
+                out.append({"Customer": name, "Invoice No": f"INV-{n}",
+                            "Invoice Date": due - timedelta(days=terms), "Due Date": due, "Amount": original,
+                            "Balance": bal, "Terms": f"Net {terms}", "Region": r["region"]})
+    df = pd.DataFrame(out)
+    for c in ("Invoice Date", "Due Date"):
+        df[c] = pd.to_datetime(df[c])
+    df.to_excel(path, index=False)
+
+
+def write_aging_samples(out_dir: str | Path, seed: int = 26) -> list[Path]:
+    """Two months of a pre-bucketed customer aging summary plus an invoice-level open-items file.
+
+    Planted stories (see ``AGING_PLANTED``): Quarry Stone Ltd slips into 90+, Brightwater Logistics goes
+    over its 50,000 credit limit, Juniper Health Partners is new in November and Oakridge Analytics is
+    paid off.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    rows = _aging_rows(seed)
+    title = f"{AGING_COMPANY} - Customer Aging Summary"
+    oct_path, nov_path = out / "Customer_Aging_Oct-26.xlsx", out / "Customer_Aging_Nov-26.xlsx"
+    _write_aging_summary(oct_path, title, "31 October 2026", rows, "oct")
+    _write_aging_summary(nov_path, title, "30 November 2026", rows, "nov")
+    inv_path = out / "Open_Invoices_Nov-26.xlsx"
+    _write_open_invoices(inv_path, rows, seed)
+    return [oct_path, nov_path, inv_path]
