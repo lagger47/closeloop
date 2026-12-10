@@ -248,3 +248,52 @@ def write_register_sample(out_dir: str | Path, kind: str = "ar") -> Path:
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     out.to_csv(path, index=False)
     return path
+
+
+def write_team_report_sample(out_dir: str | Path) -> Path:
+    """A management P&L 'as the team built it' for October 2026: their own labels,
+    numbers in thousands, expenses shown as negatives, a KPI row CloseLoop can't know."""
+    from .engine import build_report
+
+    r = build_report(generate(), "2026-10")
+    m, pm, b = r["metrics"]["current"], r["metrics"]["prior"], r["metrics"]["budget"]
+    legal = next(a for a in r["accounts"] if a["code"] == "6400")
+
+    def k(x):
+        return None if x is None else round(x / 1000, 1)
+
+    lines = [
+        ("Net Sales", "revenue", 1), ("Cost of Sales", "cogs", -1), ("Gross Profit", "gross_profit", 1),
+        ("Gross margin %", "gross_margin", 0), (None, None, 0), ("Overheads", None, 0),
+        ("Staff costs", "opex_payroll", -1), ("Marketing", "opex_marketing", -1), ("IT & software", "opex_software", -1),
+        ("Premises", "opex_facilities", -1), ("Legal & professional", "opex_professional", -1), ("Travel", "opex_travel", -1),
+        ("Admin", "opex_general", -1), ("Total overheads", "opex", -1), (None, None, 0), ("EBITDA", "ebitda", 1),
+        ("of which: 6400 Legal Fees", "6400", -1), ("Net profit", "net_income", 1), ("Customer NPS", None, 1),
+    ]
+    rows = [["Halcyon Cloud Software - Management Accounts"], ["October 2026 (USD '000)"], []]
+    rows.append(["", "Oct-26 Actual", "Sep-26", "Var", "Budget", "Var vs Bud"])
+    for label, key, sign in lines:
+        if label is None:
+            rows.append([])
+            continue
+        if key is None and label != "Customer NPS":
+            rows.append([label])
+            continue
+        if label == "Customer NPS":
+            rows.append([label, 48, 51, -3, 50, -2])
+            continue
+        if key == "6400":
+            c, p, bb = legal["current"], legal["prior"], legal["budget"]
+        else:
+            c, p, bb = m[key], pm[key], b[key]
+        if key == "gross_margin":
+            rows.append([label, round(c * 100, 1), round(p * 100, 1), round((c - p) * 100, 1), round(bb * 100, 1),
+                         round((c - bb) * 100, 1)])
+            continue
+        s = sign or 1
+        rows.append([label, k(c * s), k(p * s), k((c - p) * s), k(bb * s), k((c - bb) * s)])
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "Management_Accounts_Oct-26.xlsx"
+    pd.DataFrame(rows).to_excel(path, index=False, header=False)
+    return path

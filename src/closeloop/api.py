@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from . import template as tpl
 from .engine import DEFAULT_CHECKLIST, build_report
 from .export import to_excel, to_html
 from .formulas import FormulaError, parse
@@ -52,6 +53,12 @@ class KpiIn(BaseModel):
 class NoteIn(BaseModel):
     text: str = Field(default="", max_length=4000)
     author: str | None = Field(default=None, max_length=80)
+
+
+class BindingIn(BaseModel):
+    type: str = Field(pattern="^(metric|account|formula|none)$")
+    key: str | None = Field(default=None, max_length=500)
+    pct: bool = False
 
 
 class ChecklistIn(BaseModel):
@@ -309,6 +316,84 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(422, "Unknown or automatic checklist item")
         store.set_checklist(wid, check_period(period), key, body.done)
         return {"ok": True}
+
+    # ------------------------------------------------------------------ bring-your-own report
+    def ledger_ws(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        if ws["kind"] in ("ar", "ap"):
+            raise HTTPException(422, "Report templates are available for trial balance / GL workspaces.")
+        return ws
+
+    def render_template(wid: str, period: str | None) -> dict:
+        spec = store.get_template(wid)
+        if not spec:
+            raise HTTPException(404, "No report template uploaded yet.")
+        return tpl.render(spec, make_report(wid, period))
+
+    @app.post("/api/workspaces/{wid}/template")
+    async def upload_template(wid: str, file: UploadFile = File(...)):
+        ledger_ws(wid)
+        lines = store.get_lines(wid)
+        if lines.empty:
+            raise HTTPException(409, "Upload ledger data first, then your report.")
+        content = await file.read()
+        accounts = lines.sort_values("period").groupby("account_code")["account_name"].last().to_dict()
+        try:
+            spec = tpl.learn(content, file.filename or "report.xlsx", accounts)
+        except IngestError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        periods = sorted(lines["period"].unique())
+        if spec["period"] in periods:
+            spec = tpl.calibrate(spec, make_report(wid, spec["period"]))
+        spec["name"] = re.sub(r"\.[A-Za-z0-9]+$", "", file.filename or "My report").replace("_", " ")
+        store.save_template(wid, spec["name"], spec)
+        return render_template(wid, None)
+
+    @app.get("/api/workspaces/{wid}/template")
+    def get_template(wid: str, period: str | None = None):
+        ledger_ws(wid)
+        return render_template(wid, check_period(period) if period else None)
+
+    @app.put("/api/workspaces/{wid}/template/rows/{idx}")
+    def bind_row(wid: str, idx: int, body: BindingIn):
+        ledger_ws(wid)
+        spec = store.get_template(wid)
+        if not spec:
+            raise HTTPException(404, "No report template uploaded yet.")
+        if not 0 <= idx < len(spec["rows"]):
+            raise HTTPException(404, "Row not found")
+        if body.type == "formula":
+            try:
+                parse(body.key or "")
+            except FormulaError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        b = {"type": body.type}
+        if body.type != "none":
+            b["key"] = body.key
+        if body.pct:
+            b["pct"] = True
+        row = spec["rows"][idx]
+        row["binding"], row["confidence"] = b, 1.0 if body.type != "none" else 0.0
+        if row["kind"] == "header" and body.type != "none":
+            row["kind"] = "line"
+        meta = {k: spec.pop(k) for k in ("name", "created_at") if k in spec}
+        store.save_template(wid, meta.get("name", spec["source"]), spec)
+        return render_template(wid, None)
+
+    @app.delete("/api/workspaces/{wid}/template", status_code=204)
+    def delete_template(wid: str):
+        ledger_ws(wid)
+        store.delete_template(wid)
+        return Response(status_code=204)
+
+    @app.get("/api/workspaces/{wid}/template/export.xlsx")
+    def export_template(wid: str, period: str | None = None):
+        ws = ledger_ws(wid)
+        rendered = render_template(wid, check_period(period) if period else None)
+        data = tpl.to_excel(rendered, ws["settings"].get("company_name") or ws["name"])
+        name = re.sub(r"[^A-Za-z0-9]+", "_", rendered["name"]).strip("_") or "report"
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{name}_{rendered["period"]}.xlsx"'})
 
     @app.get("/api/workspaces/{wid}/audit")
     def audit(wid: str):
