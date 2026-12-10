@@ -16,7 +16,7 @@ import pandas as pd
 from .engine import build_report
 from .export import to_excel, to_html
 from .ingest import IngestError, ingest_path
-from .sample_data import write_samples
+from .sample_data import write_register_sample, write_samples, write_team_report_sample
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,8 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "demo":
-        h, latest = write_samples(args.out)
-        print(f"Wrote {h}\nWrote {latest}")
+        paths = [*write_samples(args.out), write_register_sample(args.out, "ar"), write_register_sample(args.out, "ap"),
+                 write_team_report_sample(args.out)]
+        print("\n".join(f"Wrote {p}" for p in paths))
         return 0
 
     frames, warnings = [], []

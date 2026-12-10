@@ -1,0 +1,421 @@
+Period,GL Account,Account Name,Department,Net Amount,Budget
+2025-11,4000,Subscription Revenue,,-418925.3,-420000.0
+2025-11,4100,Professional Services Revenue,,-40332.13,-38000.0
+2025-11,5000,Hosting & Infrastructure,Engineering,51529.72,52000.0
+2025-11,5100,Customer Support Salaries,Customer Success,40870.82,41000.0
+2025-11,5200,Payment Processing Fees,G&A,12151.24,12500.0
+2025-11,6000,Salaries & Wages,Engineering,157730.39,158000.0
+2025-11,6001,Salaries & Wages - Sales,Sales & Marketing,64711.63,64000.0
+2025-11,6010,Employer Payroll Taxes,G&A,17648.45,17500.0
+2025-11,6020,Employee Benefits,G&A,21435.49,21000.0
+2025-11,6030,Sales Commissions,Sales & Marketing,23515.23,23000.0
+2025-11,6100,Advertising & Paid Search,Sales & Marketing,37136.94,36700.0
+2025-11,6110,Events & Sponsorships,Sales & Marketing,9416.98,9200.0
+2025-11,6200,Software Subscriptions,Engineering,13726.84,14200.0
+2025-11,6300,Office Rent,G&A,22000.0,22000.0
+2025-11,6310,Utilities,G&A,2206.34,2100.0
+2025-11,6400,Legal Fees,G&A,8061.17,7500.0
+2025-11,6410,Audit & Accounting Fees,G&A,4577.16,5000.0
+2025-11,6500,Travel & Meals,Sales & Marketing,6037.68,8800.0
+2025-11,6600,Insurance,G&A,3400.0,3400.0
+2025-11,6700,Depreciation Expense,G&A,6200.0,6200.0
+2025-11,8000,Interest Income,,-1929.02,-1900.0
+2025-11,8100,Interest Expense,,2600.0,2600.0
+2025-11,9000,Income Tax Expense,,0.0,0.0
+2025-11,1000,Operating Bank Account,,1371480.13,
+2025-11,1010,Savings - Money Market,,2000000.0,
+2025-11,1100,Accounts Receivable,,635576.1,
+2025-11,1200,Prepaid Expenses,,61431.06,
+2025-11,1600,Computer Equipment,,434000.0,
+2025-11,1610,Accumulated Depreciation,,-102200.0,
+2025-11,2000,Accounts Payable,,-164578.87,
+2025-11,2100,Accrued Expenses,,-90364.93,
+2025-11,2200,Deferred Revenue,,-879743.13,
+2025-11,2600,Term Loan,,-345000.0,
+2025-11,3000,Common Stock,,-4200000.0,
+2025-11,3100,Retained Earnings,,1235630.01,
+2025-12,4000,Subscription Revenue,,-457631.24,-434300.0
+2025-12,4100,Professional Services Revenue,,-40943.52,-38500.0
+2025-12,5000,Hosting & Infrastructure,Engineering,56015.48,53500.0
+2025-12,5100,Customer Support Salaries,Customer Success,41356.85,41600.0
+2025-12,5200,Payment Processing Fees,G&A,12589.36,12900.0
+2025-12,6000,Salaries & Wages,Engineering,159455.91,159900.0
+2025-12,6001,Salaries & Wages - Sales,Sales & Marketing,64890.87,65000.0
+2025-12,6010,Employer Payroll Taxes,G&A,17933.88,17700.0
+2025-12,6020,Employee Benefits,G&A,21315.38,21200.0
+2025-12,6030,Sales Commissions,Sales & Marketing,22736.19,23700.0
+2025-12,6100,Advertising & Paid Search,Sales & Marketing,33908.97,37500.0
+2025-12,6110,Events & Sponsorships,Sales & Marketing,7828.67,9200.0
+2025-12,6200,Software Subscriptions,Engineering,14692.21,14300.0
+2025-12,6300,Office Rent,G&A,22000.0,22000.0
+2025-12,6310,Utilities,G&A,2151.4,2100.0
+2025-12,6400,Legal Fees,G&A,7979.83,7500.0
+2025-12,6410,Audit & Accounting Fees,G&A,4627.56,5000.0
+2025-12,6500,Travel & Meals,Sales & Marketing,8965.55,8900.0
+2025-12,6600,Insurance,G&A,3400.0,3400.0
+2025-12,6700,Depreciation Expense,G&A,6231.0,6200.0
+2025-12,8000,Interest Income,,-1869.45,-1900.0
+2025-12,8100,Interest Expense,,2587.0,2600.0
+2025-12,9000,Income Tax Expense,,0.0,0.0
+2025-12,1000,Operating Bank Account,,1339939.85,
+2025-12,1010,Savings - Money Market,,2000000.0,
+2025-12,1100,Accounts Receivable,,653514.05,
+2025-12,1200,Prepaid Expenses,,65989.56,
+2025-12,1600,Computer Equipment,,434000.0,
+2025-12,1610,Accumulated Depreciation,,-108431.0,
+2025-12,2000,Accounts Payable,,-162802.51,
+2025-12,2100,Accrued Expenses,,-79212.06,
+2025-12,2200,Deferred Revenue,,-961025.6,
+2025-12,2600,Term Loan,,-340000.0,
+2025-12,3000,Common Stock,,-4200000.0,
+2025-12,3100,Retained Earnings,,1347805.81,
+2026-01,4000,Subscription Revenue,,-448560.41,-449000.0
+2026-01,4100,Professional Services Revenue,,-43163.53,-39100.0
+2026-01,5000,Hosting & Infrastructure,Engineering,58119.36,55000.0
+2026-01,5100,Customer Support Salaries,Customer Success,42392.23,42200.0
+2026-01,5200,Payment Processing Fees,G&A,13308.7,13300.0
+2026-01,6000,Salaries & Wages,Engineering,160132.96,161800.0
+2026-01,6001,Salaries & Wages - Sales,Sales & Marketing,66340.19,65900.0
+2026-01,6010,Employer Payroll Taxes,G&A,17703.23,17900.0
+2026-01,6020,Employee Benefits,G&A,21228.14,21400.0
+2026-01,6030,Sales Commissions,Sales & Marketing,21623.15,24400.0
+2026-01,6100,Advertising & Paid Search,Sales & Marketing,34555.09,38200.0
+2026-01,6110,Events & Sponsorships,Sales & Marketing,7804.98,9200.0
+2026-01,6200,Software Subscriptions,Engineering,14858.81,14500.0
+2026-01,6300,Office Rent,G&A,22000.0,22000.0
+2026-01,6310,Utilities,G&A,1793.88,2100.0
+2026-01,6400,Legal Fees,G&A,7769.27,7500.0
+2026-01,6410,Audit & Accounting Fees,G&A,5360.84,5000.0
+2026-01,6500,Travel & Meals,Sales & Marketing,9911.64,9000.0
+2026-01,6600,Insurance,G&A,3400.0,3400.0
+2026-01,6700,Depreciation Expense,G&A,6262.15,6300.0
+2026-01,8000,Interest Income,,-1933.95,-1900.0
+2026-01,8100,Interest Expense,,2574.07,2600.0
+2026-01,9000,Income Tax Expense,,0.0,0.0
+2026-01,1000,Operating Bank Account,,1289933.19,
+2026-01,1010,Savings - Money Market,,2000000.0,
+2026-01,1100,Accounts Receivable,,636587.41,
+2026-01,1200,Prepaid Expenses,,67909.48,
+2026-01,1600,Computer Equipment,,434000.0,
+2026-01,1610,Accumulated Depreciation,,-114693.15,
+2026-01,2000,Accounts Payable,,-176424.09,
+2026-01,2100,Accrued Expenses,,-88943.51,
+2026-01,2200,Deferred Revenue,,-941976.86,
+2026-01,2600,Term Loan,,-335000.0,
+2026-01,3000,Common Stock,,-4200000.0,
+2026-01,3100,Retained Earnings,,1405126.73,
+2026-02,4000,Subscription Revenue,,-460938.83,-464300.0
+2026-02,4100,Professional Services Revenue,,-46640.34,-39600.0
+2026-02,5000,Hosting & Infrastructure,Engineering,57890.24,56500.0
+2026-02,5100,Customer Support Salaries,Customer Success,43095.17,42900.0
+2026-02,5200,Payment Processing Fees,G&A,13883.54,13700.0
+2026-02,6000,Salaries & Wages,Engineering,161701.96,163800.0
+2026-02,6001,Salaries & Wages - Sales,Sales & Marketing,67781.2,66900.0
+2026-02,6010,Employer Payroll Taxes,G&A,18484.06,18100.0
+2026-02,6020,Employee Benefits,G&A,21865.5,21600.0
+2026-02,6030,Sales Commissions,Sales & Marketing,20667.92,25100.0
+2026-02,6100,Advertising & Paid Search,Sales & Marketing,36266.79,39000.0
+2026-02,6110,Events & Sponsorships,Sales & Marketing,10895.18,9200.0
+2026-02,6200,Software Subscriptions,Engineering,14100.3,14600.0
+2026-02,6300,Office Rent,G&A,22000.0,22000.0
+2026-02,6310,Utilities,G&A,2314.1,2100.0
+2026-02,6400,Legal Fees,G&A,6024.91,7500.0
+2026-02,6410,Audit & Accounting Fees,G&A,5402.53,5000.0
+2026-02,6500,Travel & Meals,Sales & Marketing,9967.45,9100.0
+2026-02,6600,Insurance,G&A,3400.0,3400.0
+2026-02,6700,Depreciation Expense,G&A,6293.47,6300.0
+2026-02,8000,Interest Income,,-1961.73,-1900.0
+2026-02,8100,Interest Expense,,2561.19,2600.0
+2026-02,9000,Income Tax Expense,,0.0,0.0
+2026-02,1000,Operating Bank Account,,1246413.24,
+2026-02,1010,Savings - Money Market,,2000000.0,
+2026-02,1100,Accounts Receivable,,719403.3,
+2026-02,1200,Prepaid Expenses,,61353.82,
+2026-02,1600,Computer Equipment,,434000.0,
+2026-02,1610,Accumulated Depreciation,,-120986.62,
+2026-02,2000,Accounts Payable,,-163693.24,
+2026-02,2100,Accrued Expenses,,-94250.11,
+2026-02,2200,Deferred Revenue,,-967971.54,
+2026-02,2600,Term Loan,,-330000.0,
+2026-02,3000,Common Stock,,-4200000.0,
+2026-02,3100,Retained Earnings,,1400676.54,
+2026-03,4000,Subscription Revenue,,-468551.63,-480100.0
+2026-03,4100,Professional Services Revenue,,-44034.03,-40200.0
+2026-03,5000,Hosting & Infrastructure,Engineering,61477.45,58100.0
+2026-03,5100,Customer Support Salaries,Customer Success,43322.34,43500.0
+2026-03,5200,Payment Processing Fees,G&A,13486.41,14100.0
+2026-03,6000,Salaries & Wages,Engineering,165542.96,165700.0
+2026-03,6001,Salaries & Wages - Sales,Sales & Marketing,67826.04,67900.0
+2026-03,6010,Employer Payroll Taxes,G&A,18245.84,18400.0
+2026-03,6020,Employee Benefits,G&A,22466.64,21900.0
+2026-03,6030,Sales Commissions,Sales & Marketing,23494.14,25900.0
+2026-03,6100,Advertising & Paid Search,Sales & Marketing,42897.32,39700.0
+2026-03,6110,Events & Sponsorships,Sales & Marketing,6146.28,9200.0
+2026-03,6200,Software Subscriptions,Engineering,14543.98,14800.0
+2026-03,6300,Office Rent,G&A,22000.0,22000.0
+2026-03,6310,Utilities,G&A,2337.02,2100.0
+2026-03,6400,Legal Fees,G&A,8466.38,7500.0
+2026-03,6410,Audit & Accounting Fees,G&A,5086.31,5000.0
+2026-03,6500,Travel & Meals,Sales & Marketing,9391.96,9200.0
+2026-03,6600,Insurance,G&A,3400.0,3400.0
+2026-03,6700,Depreciation Expense,G&A,6324.93,6300.0
+2026-03,8000,Interest Income,,-1883.26,-1900.0
+2026-03,8100,Interest Expense,,2548.39,2500.0
+2026-03,9000,Income Tax Expense,,0.0,0.0
+2026-03,1000,Operating Bank Account,,1211298.39,
+2026-03,1010,Savings - Money Market,,2000000.0,
+2026-03,1100,Accounts Receivable,,710444.14,
+2026-03,1200,Prepaid Expenses,,64003.36,
+2026-03,1600,Computer Equipment,,458000.0,
+2026-03,1610,Accumulated Depreciation,,-127311.55,
+2026-03,2000,Accounts Payable,,-180387.77,
+2026-03,2100,Accrued Expenses,,-91395.27,
+2026-03,2200,Deferred Revenue,,-983958.42,
+2026-03,2600,Term Loan,,-325000.0,
+2026-03,3000,Common Stock,,-4200000.0,
+2026-03,3100,Retained Earnings,,1439771.65,
+2026-04,4000,Subscription Revenue,,-488477.24,-496400.0
+2026-04,4100,Professional Services Revenue,,-37889.1,-40700.0
+2026-04,5000,Hosting & Infrastructure,Engineering,58809.61,59700.0
+2026-04,5100,Customer Support Salaries,Customer Success,44162.86,44200.0
+2026-04,5200,Payment Processing Fees,G&A,14892.52,14500.0
+2026-04,6000,Salaries & Wages,Engineering,167258.71,167700.0
+2026-04,6001,Salaries & Wages - Sales,Sales & Marketing,69212.19,68900.0
+2026-04,6010,Employer Payroll Taxes,G&A,19258.08,18600.0
+2026-04,6020,Employee Benefits,G&A,20939.1,22100.0
+2026-04,6030,Sales Commissions,Sales & Marketing,23966.26,26700.0
+2026-04,6100,Advertising & Paid Search,Sales & Marketing,40522.44,40500.0
+2026-04,6110,Events & Sponsorships,Sales & Marketing,9896.25,9200.0
+2026-04,6200,Software Subscriptions,Engineering,14995.55,14900.0
+2026-04,6300,Office Rent,G&A,22000.0,22000.0
+2026-04,6310,Utilities,G&A,2237.58,2100.0
+2026-04,6400,Legal Fees,G&A,7817.4,7500.0
+2026-04,6410,Audit & Accounting Fees,G&A,4869.49,5000.0
+2026-04,6500,Travel & Meals,Sales & Marketing,13294.44,9200.0
+2026-04,6600,Insurance,G&A,3400.0,3400.0
+2026-04,6700,Depreciation Expense,G&A,6356.56,6400.0
+2026-04,8000,Interest Income,,-1890.55,-1900.0
+2026-04,8100,Interest Expense,,2535.65,2500.0
+2026-04,9000,Income Tax Expense,,0.0,0.0
+2026-04,1000,Operating Bank Account,,1153970.09,
+2026-04,1010,Savings - Money Market,,2000000.0,
+2026-04,1100,Accounts Receivable,,711357.04,
+2026-04,1200,Prepaid Expenses,,53087.66,
+2026-04,1600,Computer Equipment,,458000.0,
+2026-04,1610,Accumulated Depreciation,,-133668.11,
+2026-04,2000,Accounts Payable,,-169747.67,
+2026-04,2100,Accrued Expenses,,-94051.42,
+2026-04,2200,Deferred Revenue,,-1025802.2,
+2026-04,2600,Term Loan,,-320000.0,
+2026-04,3000,Common Stock,,-4200000.0,
+2026-04,3100,Retained Earnings,,1548686.81,
+2026-05,4000,Subscription Revenue,,-501167.46,-513300.0
+2026-05,4100,Professional Services Revenue,,-44953.24,-41300.0
+2026-05,5000,Hosting & Infrastructure,Engineering,63472.61,61400.0
+2026-05,5100,Customer Support Salaries,Customer Success,45499.63,44800.0
+2026-05,5200,Payment Processing Fees,G&A,14163.81,14900.0
+2026-05,6000,Salaries & Wages,Engineering,169242.98,169700.0
+2026-05,6001,Salaries & Wages - Sales,Sales & Marketing,69741.77,70000.0
+2026-05,6010,Employer Payroll Taxes,G&A,19032.75,18800.0
+2026-05,6020,Employee Benefits,G&A,22778.68,22300.0
+2026-05,6030,Sales Commissions,Sales & Marketing,20832.08,27500.0
+2026-05,6100,Advertising & Paid Search,Sales & Marketing,44072.81,41400.0
+2026-05,6110,Events & Sponsorships,Sales & Marketing,5743.03,9200.0
+2026-05,6200,Software Subscriptions,Engineering,15279.54,15100.0
+2026-05,6300,Office Rent,G&A,22000.0,22000.0
+2026-05,6310,Utilities,G&A,2136.93,2100.0
+2026-05,6400,Legal Fees,G&A,8843.99,7500.0
+2026-05,6410,Audit & Accounting Fees,G&A,4962.67,5000.0
+2026-05,6500,Travel & Meals,Sales & Marketing,9662.71,9300.0
+2026-05,6600,Insurance,G&A,3400.0,3400.0
+2026-05,6700,Depreciation Expense,G&A,6388.34,6400.0
+2026-05,8000,Interest Income,,-1891.59,-1900.0
+2026-05,8100,Interest Expense,,2522.97,2500.0
+2026-05,9000,Income Tax Expense,,0.0,700.0
+2026-05,1000,Operating Bank Account,,1131824.9,
+2026-05,1010,Savings - Money Market,,2000000.0,
+2026-05,1100,Accounts Receivable,,770843.63,
+2026-05,1200,Prepaid Expenses,,62824.74,
+2026-05,1600,Computer Equipment,,458000.0,
+2026-05,1610,Accumulated Depreciation,,-140056.45,
+2026-05,2000,Accounts Payable,,-204907.63,
+2026-05,2100,Accrued Expenses,,-81118.97,
+2026-05,2200,Deferred Revenue,,-1052451.67,
+2026-05,2600,Term Loan,,-315000.0,
+2026-05,3000,Common Stock,,-4200000.0,
+2026-05,3100,Retained Earnings,,1568276.44,
+2026-06,4000,Subscription Revenue,,-535781.46,-530800.0
+2026-06,4100,Professional Services Revenue,,-41388.27,-41900.0
+2026-06,5000,Hosting & Infrastructure,Engineering,64868.35,63100.0
+2026-06,5100,Customer Support Salaries,Customer Success,45604.76,45500.0
+2026-06,5200,Payment Processing Fees,G&A,15667.97,15400.0
+2026-06,6000,Salaries & Wages,Engineering,169660.8,171800.0
+2026-06,6001,Salaries & Wages - Sales,Sales & Marketing,69957.87,71000.0
+2026-06,6010,Employer Payroll Taxes,G&A,19257.96,19000.0
+2026-06,6020,Employee Benefits,G&A,22081.14,22500.0
+2026-06,6030,Sales Commissions,Sales & Marketing,25673.42,28300.0
+2026-06,6100,Advertising & Paid Search,Sales & Marketing,36489.15,42200.0
+2026-06,6110,Events & Sponsorships,Sales & Marketing,11849.36,9200.0
+2026-06,6200,Software Subscriptions,Engineering,15451.64,15200.0
+2026-06,6300,Office Rent,G&A,22000.0,22000.0
+2026-06,6310,Utilities,G&A,1903.08,2100.0
+2026-06,6400,Legal Fees,G&A,7501.13,7500.0
+2026-06,6410,Audit & Accounting Fees,G&A,4714.92,5000.0
+2026-06,6500,Travel & Meals,Sales & Marketing,10735.72,9400.0
+2026-06,6600,Insurance,G&A,3400.0,3400.0
+2026-06,6700,Depreciation Expense,G&A,6420.28,6400.0
+2026-06,8000,Interest Income,,-2048.23,-2000.0
+2026-06,8100,Interest Expense,,2510.35,2500.0
+2026-06,9000,Income Tax Expense,,4928.71,2800.0
+2026-06,1000,Operating Bank Account,,1116361.07,
+2026-06,1010,Savings - Money Market,,2000000.0,
+2026-06,1100,Accounts Receivable,,776381.97,
+2026-06,1200,Prepaid Expenses,,56112.12,
+2026-06,1600,Computer Equipment,,458000.0,
+2026-06,1610,Accumulated Depreciation,,-146476.73,
+2026-06,2000,Accounts Payable,,-192848.59,
+2026-06,2100,Accrued Expenses,,-87422.44,
+2026-06,2200,Deferred Revenue,,-1125141.07,
+2026-06,2600,Term Loan,,-310000.0,
+2026-06,3000,Common Stock,,-4200000.0,
+2026-06,3100,Retained Earnings,,1673575.02,
+2026-07,4000,Subscription Revenue,,-534169.46,-548800.0
+2026-07,4100,Professional Services Revenue,,-43172.89,-42500.0
+2026-07,5000,Hosting & Infrastructure,Engineering,68742.12,64900.0
+2026-07,5100,Customer Support Salaries,Customer Success,45715.03,46200.0
+2026-07,5200,Payment Processing Fees,G&A,16374.38,15800.0
+2026-07,6000,Salaries & Wages,Engineering,175888.85,173800.0
+2026-07,6001,Salaries & Wages - Sales,Sales & Marketing,73142.52,72100.0
+2026-07,6010,Employer Payroll Taxes,G&A,19182.73,19300.0
+2026-07,6020,Employee Benefits,G&A,22401.61,22700.0
+2026-07,6030,Sales Commissions,Sales & Marketing,31806.63,29100.0
+2026-07,6100,Advertising & Paid Search,Sales & Marketing,42568.42,43000.0
+2026-07,6110,Events & Sponsorships,Sales & Marketing,9279.43,9200.0
+2026-07,6200,Software Subscriptions,Engineering,15814.56,15400.0
+2026-07,6300,Office Rent,G&A,22000.0,22000.0
+2026-07,6310,Utilities,G&A,1617.69,2100.0
+2026-07,6400,Legal Fees,G&A,7064.41,7500.0
+2026-07,6410,Audit & Accounting Fees,G&A,4536.52,5000.0
+2026-07,6500,Travel & Meals,Sales & Marketing,10933.55,9500.0
+2026-07,6600,Insurance,G&A,3400.0,3400.0
+2026-07,6700,Depreciation Expense,G&A,6452.38,6500.0
+2026-07,8000,Interest Income,,-1899.09,-2000.0
+2026-07,8100,Interest Expense,,2497.8,2500.0
+2026-07,9000,Income Tax Expense,,0.0,4900.0
+2026-07,1000,Operating Bank Account,,1101059.59,
+2026-07,1010,Savings - Money Market,,2000000.0,
+2026-07,1100,Accounts Receivable,,784445.27,
+2026-07,1200,Prepaid Expenses,,69306.09,
+2026-07,1600,Computer Equipment,,482000.0,
+2026-07,1610,Accumulated Depreciation,,-152929.11,
+2026-07,2000,Accounts Payable,,-184732.18,
+2026-07,2100,Accrued Expenses,,-94242.01,
+2026-07,2200,Deferred Revenue,,-1121755.87,
+2026-07,2600,Term Loan,,-305000.0,
+2026-07,3000,Common Stock,,-4200000.0,
+2026-07,3100,Retained Earnings,,1621671.03,
+2026-08,4000,Subscription Revenue,,-556827.03,-567500.0
+2026-08,4100,Professional Services Revenue,,-38209.54,-43100.0
+2026-08,5000,Hosting & Infrastructure,Engineering,69018.26,66700.0
+2026-08,5100,Customer Support Salaries,Customer Success,45999.54,46900.0
+2026-08,5200,Payment Processing Fees,G&A,15779.59,16300.0
+2026-08,6000,Salaries & Wages,Engineering,173144.28,175900.0
+2026-08,6001,Salaries & Wages - Sales,Sales & Marketing,73959.21,73200.0
+2026-08,6010,Employer Payroll Taxes,G&A,19003.26,19500.0
+2026-08,6020,Employee Benefits,G&A,22961.53,23000.0
+2026-08,6030,Sales Commissions,Sales & Marketing,29490.64,30000.0
+2026-08,6100,Advertising & Paid Search,Sales & Marketing,42924.9,43900.0
+2026-08,6110,Events & Sponsorships,Sales & Marketing,7669.08,9200.0
+2026-08,6200,Software Subscriptions,Engineering,15602.91,15500.0
+2026-08,6300,Office Rent,G&A,22000.0,22000.0
+2026-08,6310,Utilities,G&A,2109.3,2100.0
+2026-08,6400,Legal Fees,G&A,8097.35,7500.0
+2026-08,6410,Audit & Accounting Fees,G&A,5250.13,5000.0
+2026-08,6500,Travel & Meals,Sales & Marketing,9281.51,9600.0
+2026-08,6600,Insurance,G&A,3400.0,3400.0
+2026-08,6700,Depreciation Expense,G&A,6484.65,6500.0
+2026-08,8000,Interest Income,,-2001.99,-2000.0
+2026-08,8100,Interest Expense,,2485.31,2500.0
+2026-08,9000,Income Tax Expense,,4699.19,7100.0
+2026-08,1000,Operating Bank Account,,1097469.28,
+2026-08,1010,Savings - Money Market,,2000000.0,
+2026-08,1100,Accounts Receivable,,786727.46,
+2026-08,1200,Prepaid Expenses,,68029.64,
+2026-08,1600,Computer Equipment,,482000.0,
+2026-08,1610,Accumulated Depreciation,,-159413.76,
+2026-08,2000,Accounts Payable,,-192638.32,
+2026-08,2100,Accrued Expenses,,-88045.71,
+2026-08,2200,Deferred Revenue,,-1169336.76,
+2026-08,2600,Term Loan,,-300000.0,
+2026-08,3000,Common Stock,,-4200000.0,
+2026-08,3100,Retained Earnings,,1692886.09,
+2026-09,4000,Subscription Revenue,,-565381.74,-586800.0
+2026-09,4100,Professional Services Revenue,,-36037.35,-43700.0
+2026-09,5000,Hosting & Infrastructure,Engineering,64250.87,68500.0
+2026-09,5100,Customer Support Salaries,Customer Success,47278.15,47600.0
+2026-09,5200,Payment Processing Fees,G&A,17263.98,16800.0
+2026-09,6000,Salaries & Wages,Engineering,177211.89,178000.0
+2026-09,6001,Salaries & Wages - Sales,Sales & Marketing,73604.39,74300.0
+2026-09,6010,Employer Payroll Taxes,G&A,19413.08,19700.0
+2026-09,6020,Employee Benefits,G&A,22486.41,23200.0
+2026-09,6030,Sales Commissions,Sales & Marketing,30583.83,30900.0
+2026-09,6100,Advertising & Paid Search,Sales & Marketing,39742.55,44800.0
+2026-09,6110,Events & Sponsorships,Sales & Marketing,9819.33,9200.0
+2026-09,6200,Software Subscriptions,Engineering,14945.24,15700.0
+2026-09,6300,Office Rent,G&A,22000.0,22000.0
+2026-09,6310,Utilities,G&A,1965.26,2100.0
+2026-09,6400,Legal Fees,G&A,5315.08,7500.0
+2026-09,6410,Audit & Accounting Fees,G&A,5181.18,5000.0
+2026-09,6500,Travel & Meals,Sales & Marketing,9238.61,9700.0
+2026-09,6600,Insurance,G&A,3400.0,3400.0
+2026-09,6700,Depreciation Expense,G&A,6517.07,6500.0
+2026-09,8000,Interest Income,,-1927.65,-2000.0
+2026-09,8100,Interest Expense,,2472.89,2500.0
+2026-09,9000,Income Tax Expense,,6437.96,9500.0
+2026-09,1000,Operating Bank Account,,1105208.59,
+2026-09,1010,Savings - Money Market,,2000000.0,
+2026-09,1100,Accounts Receivable,,839930.53,
+2026-09,1200,Prepaid Expenses,,66990.23,
+2026-09,1600,Computer Equipment,,482000.0,
+2026-09,1610,Accumulated Depreciation,,-165930.83,
+2026-09,2000,Accounts Payable,,-190586.44,
+2026-09,2100,Accrued Expenses,,-89959.75,
+2026-09,2200,Deferred Revenue,,-1187301.65,
+2026-09,2600,Term Loan,,-295000.0,
+2026-09,3000,Common Stock,,-4200000.0,
+2026-09,3100,Retained Earnings,,1658868.29,
+2026-10,4000,Subscription Revenue,,-585214.36,-606700.0
+2026-10,4100,Professional Services Revenue,,-44690.95,-44300.0
+2026-10,5000,Hosting & Infrastructure,Engineering,64584.28,70500.0
+2026-10,5100,Customer Support Salaries,Customer Success,48728.91,48300.0
+2026-10,5200,Payment Processing Fees,G&A,17982.63,17300.0
+2026-10,6000,Salaries & Wages,Engineering,179725.61,180200.0
+2026-10,6001,Salaries & Wages - Sales,Sales & Marketing,75034.78,75400.0
+2026-10,6010,Employer Payroll Taxes,G&A,20728.03,20000.0
+2026-10,6020,Employee Benefits,G&A,22605.21,23400.0
+2026-10,6030,Sales Commissions,Sales & Marketing,33180.82,31800.0
+2026-10,6100,Advertising & Paid Search,Sales & Marketing,53440.6,45700.0
+2026-10,6110,Events & Sponsorships,Sales & Marketing,6912.9,9200.0
+2026-10,6200,Software Subscriptions,Engineering,16060.99,15800.0
+2026-10,6300,Office Rent,G&A,22000.0,22000.0
+2026-10,6310,Utilities,G&A,2074.76,2100.0
+2026-10,6400,Legal Fees,G&A,8131.35,7500.0
+2026-10,6410,Audit & Accounting Fees,G&A,5225.64,5000.0
+2026-10,6500,Travel & Meals,Sales & Marketing,8217.19,9800.0
+2026-10,6600,Insurance,G&A,3400.0,3400.0
+2026-10,6700,Depreciation Expense,G&A,6549.65,6500.0
+2026-10,8000,Interest Income,,-1978.41,-2000.0
+2026-10,8100,Interest Expense,,2460.52,2500.0
+2026-10,9000,Income Tax Expense,,7316.37,11900.0
+2026-10,1000,Operating Bank Account,,1105197.41,
+2026-10,1010,Savings - Money Market,,2000000.0,
+2026-10,1100,Accounts Receivable,,846377.67,
+2026-10,1200,Prepaid Expenses,,59935.7,
+2026-10,1600,Computer Equipment,,482000.0,
+2026-10,1610,Accumulated Depreciation,,-172480.48,
+2026-10,2000,Accounts Payable,,-186939.02,
+2026-10,2100,Accrued Expenses,,-93350.03,
+2026-10,2200,Deferred Revenue,,-1228950.16,
+2026-10,2600,Term Loan,,-290000.0,
+2026-10,3000,Common Stock,,-4200000.0,
+2026-10,3100,Retained Earnings,,1705732.39,

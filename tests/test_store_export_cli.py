@@ -60,7 +60,9 @@ def test_excel_and_html(demo_lines):
 
 def test_cli(tmp_path, capsys):
     assert main(["demo", "--out", str(tmp_path)]) == 0
-    files = sorted(str(p) for p in tmp_path.iterdir())
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert {"AR_open_items_2026-11.csv", "AP_open_items_2026-11.csv", "Management_Accounts_Oct-26.xlsx"} <= set(names)
+    files = [str(tmp_path / "history_with_budget.csv"), str(tmp_path / "TB_2026-11.xlsx")]
     xlsx, html = tmp_path / "pack.xlsx", tmp_path / "pack.html"
     assert main(["report", *files, "--company", "Halcyon", "--materiality", "5000",
                  "--xlsx", str(xlsx), "--html", str(html)]) == 0
