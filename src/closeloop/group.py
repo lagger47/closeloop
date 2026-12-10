@@ -16,6 +16,8 @@ def build_group(reports: list[dict]) -> list[dict]:
     """One block per currency. `reports` are full report dicts (ledger, ar or ap)."""
     by_cur: dict[str, dict] = {}
     for r in reports:
+        if r.get("kind", "ledger") not in ("ledger", "ar", "ap"):
+            continue  # report-builder outputs have no common measures to add up
         cur = r["workspace"]["currency"]
         g = by_cur.setdefault(cur, {
             "currency": cur, "entities": [], "revenue": 0.0, "ebitda": 0.0, "cash": 0.0, "has_ledger": False,

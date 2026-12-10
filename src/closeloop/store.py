@@ -20,6 +20,8 @@ import pandas as pd
 from .engine import DEFAULT_SETTINGS
 from .ingest import LINE_COLUMNS
 
+KINDS = ("ledger", "ar", "ap", "custom", "bank_rec")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -41,8 +43,20 @@ CREATE TABLE IF NOT EXISTS templates (
     workspace_id TEXT PRIMARY KEY, name TEXT, spec TEXT NOT NULL, created_at TEXT NOT NULL,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
-CREATE VIEW IF NOT EXISTS ws_periods AS
-    SELECT workspace_id, period FROM lines UNION SELECT workspace_id, period FROM docs;
+CREATE TABLE IF NOT EXISTS datasets (
+    workspace_id TEXT NOT NULL, period TEXT NOT NULL, filename TEXT NOT NULL, content BLOB NOT NULL,
+    info TEXT, uploaded_at TEXT NOT NULL, PRIMARY KEY (workspace_id, period),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS rec_files (
+    workspace_id TEXT NOT NULL, period TEXT NOT NULL, side TEXT NOT NULL, filename TEXT NOT NULL,
+    content BLOB NOT NULL, uploaded_at TEXT NOT NULL, PRIMARY KEY (workspace_id, period, side),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS recipes (
+    workspace_id TEXT PRIMARY KEY, recipe TEXT NOT NULL, brief TEXT, updated_at TEXT NOT NULL,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, period TEXT NOT NULL,
     filename TEXT, uploaded_at TEXT NOT NULL, row_count INTEGER, warnings TEXT,
@@ -96,6 +110,10 @@ class Store:
             self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(workspaces)")}
+        self._conn.executescript(
+            "DROP VIEW IF EXISTS ws_periods; CREATE VIEW ws_periods AS "
+            "SELECT workspace_id, period FROM lines UNION SELECT workspace_id, period FROM docs "
+            "UNION SELECT workspace_id, period FROM datasets UNION SELECT workspace_id, period FROM rec_files;")
         if "kind" not in cols:  # migrate v1 databases
             self._conn.execute("ALTER TABLE workspaces ADD COLUMN kind TEXT")
             self._conn.commit()
@@ -121,8 +139,8 @@ class Store:
         wid = uuid.uuid4().hex[:12]
         st = {**DEFAULT_SETTINGS, "company_name": name, **(settings or {})}
         with self.tx() as c:
-            if kind not in (None, "ledger", "ar", "ap"):
-                raise ValueError("Workspace type must be ledger, ar or ap.")
+            if kind not in (None, *KINDS):
+                raise ValueError("Workspace type must be ledger, ar, ap or custom.")
             c.execute("INSERT INTO workspaces (id, name, created_at, settings, kind) VALUES (?,?,?,?,?)",
                       (wid, name, _now(), json.dumps(st), kind))
             self._audit(c, wid, "workspace.created", name)
@@ -155,8 +173,8 @@ class Store:
                 "n_periods": r["n_periods"], "latest_period": r["latest_period"], "kind": r["kind"]}
 
     def set_kind(self, wid: str, kind: str) -> None:
-        if kind not in ("ledger", "ar", "ap"):
-            raise ValueError("Workspace type must be ledger, ar or ap.")
+        if kind not in KINDS:
+            raise ValueError("Workspace type must be ledger, ar, ap or custom.")
         with self.tx() as c:
             c.execute("UPDATE workspaces SET kind = ? WHERE id = ?", (kind, wid))
             self._audit(c, wid, "workspace.type", kind)
@@ -248,6 +266,58 @@ class Store:
         df["open_amount"] = df["open_amount"].astype("float64")
         return df
 
+    # ------------------------------------------------------------- report builder datasets
+    def save_dataset(self, wid: str, period: str, filename: str, content: bytes, info: dict, rows: int,
+                     warnings: list[str]) -> None:
+        """Keep the raw file: the builder re-reads it whenever the recipe changes."""
+        self.get_workspace(wid)
+        with self.tx() as c:
+            replaced = c.execute("DELETE FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
+            c.execute("INSERT INTO datasets VALUES (?,?,?,?,?,?)",
+                      (wid, period, filename, content, json.dumps(info, default=str), _now()))
+            c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
+                      "VALUES (?,?,?,?,?,?)", (wid, period, filename, _now(), rows, json.dumps(warnings)))
+            self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{period} from {filename} ({rows} rows)")
+
+    def get_dataset(self, wid: str, period: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).fetchone()
+        if not r:
+            return None
+        return {"period": r["period"], "filename": r["filename"], "content": bytes(r["content"]),
+                "info": json.loads(r["info"] or "{}"), "uploaded_at": r["uploaded_at"]}
+
+    def save_rec_file(self, wid: str, period: str, side: str, filename: str, content: bytes, rows: int,
+                      warnings: list[str]) -> None:
+        """Bank reconciliation inputs: one bank statement and one GL cash file per period."""
+        if side not in ("bank", "gl"):
+            raise ValueError("side must be bank or gl")
+        self.get_workspace(wid)
+        with self.tx() as c:
+            replaced = c.execute("DELETE FROM rec_files WHERE workspace_id = ? AND period = ? AND side = ?",
+                                 (wid, period, side)).rowcount
+            c.execute("INSERT INTO rec_files VALUES (?,?,?,?,?,?)", (wid, period, side, filename, content, _now()))
+            c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
+                      "VALUES (?,?,?,?,?,?)", (wid, period, filename, _now(), rows, json.dumps(warnings)))
+            label = "bank statement" if side == "bank" else "GL cash"
+            self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{period} {label} from {filename} ({rows} rows)")
+
+    def get_rec_files(self, wid: str, period: str) -> dict[str, dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM rec_files WHERE workspace_id = ? AND period = ?", (wid, period)).fetchall()
+        return {r["side"]: {"filename": r["filename"], "content": bytes(r["content"]), "uploaded_at": r["uploaded_at"]}
+                for r in rows}
+
+    def save_recipe(self, wid: str, recipe: dict, brief: str | None = None) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO recipes VALUES (?,?,?,?)", (wid, json.dumps(recipe), brief, _now()))
+            self._audit(c, wid, "recipe.saved", (brief or "")[:200])
+
+    def get_recipe(self, wid: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT recipe, brief, updated_at FROM recipes WHERE workspace_id = ?", (wid,)).fetchone()
+        return None if not r else {"recipe": json.loads(r["recipe"]), "brief": r["brief"], "updated_at": r["updated_at"]}
+
     # ------------------------------------------------------------- templates
     def save_template(self, wid: str, name: str, spec: dict) -> None:
         with self.tx() as c:
@@ -286,6 +356,8 @@ class Store:
         with self.tx() as c:
             n = c.execute("DELETE FROM lines WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
             n += c.execute("DELETE FROM docs WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
+            n += c.execute("DELETE FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
+            n += c.execute("DELETE FROM rec_files WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
             if not n:
                 raise NotFound(period)
             self._audit(c, wid, "period.deleted", period)

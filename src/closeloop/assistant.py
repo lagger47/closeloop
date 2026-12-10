@@ -352,12 +352,154 @@ def _subledger(q: str, r: dict) -> dict:
 # --------------------------------------------------------------------------- public API
 
 
+CUSTOM_SUGGESTIONS = ["Summarise this report", "Show the top 10", "What changed vs last time?", "What needs action?",
+                      "Show the aging"]
+
+
+def _custom(q: str, r: dict) -> dict:
+    """Answers for Report Builder output: summary, top N, aging, comparison, exceptions, lookup."""
+    cur = r["workspace"]["currency"]
+    bds = r.get("breakdowns") or []
+    sugg = CUSTOM_SUGGESTIONS
+    m = re.search(r"\btop\s+(\d{1,3})\b", q)
+    n = int(m.group(1)) if m else 10
+    if _has(q, "summar", "overview", "headline", "tell me", "how are", "how is"):
+        return _resp(" ".join([r["narrative"]["headline"], *[b["text"] for b in r["narrative"]["bullets"][:4]]]),
+                     "summary", table={"columns": ["Measure", "Value"],
+                                       "rows": [[k["label"], _kpi_text(k, cur)] for k in r["kpis"]]}, suggestions=sugg[1:4])
+    if _has(q, "aging", "ageing", "bucket", "overdue", "past due", "90") and r.get("aging"):
+        ag = r["aging"]
+        text = (f"{money(ag['overdue'], cur)} ({ag['overdue_pct']:.0%}) is overdue. "
+                + "; ".join(f"{b['label']}: {money(b['amount'], cur)}" for b in ag["buckets"]) + ".")
+        return _resp(text, "aging", chart={"type": "bar", "title": "Aging", "labels": [b["label"] for b in ag["buckets"]],
+                                           "series": [{"label": "Amount", "values": [b["amount"] for b in ag["buckets"]]}],
+                                           "format": "money"}, suggestions=["What needs action?", "Show the top 10"])
+    if _has(q, "change", "compar", "last month", "previous", "vs", "movers", "increase", "decrease", "new ", "gone"):
+        c = r.get("comparison")
+        if not c:
+            return _resp("There is no earlier file to compare with yet. Upload last month's file to this workspace "
+                         "and I'll show what changed.", "compare", suggestions=sugg[:2])
+        mv = c["movers"][:n]
+        text = (f"Total moved from {money(c['total_prior'], cur)} to {money(c['total_current'], cur)} versus {c['label']}. "
+                + (f"New: {', '.join(c['new'][:5])}. " if c["new"] else "")
+                + (f"No longer present: {', '.join(c['gone'][:5])}. " if c["gone"] else "")
+                + ("Largest moves: " + "; ".join(f"{x['key']} {money(x['delta'], cur)}" for x in mv[:5]) + "." if mv else ""))
+        return _resp(text.strip(), "compare", chart={"type": "bar", "title": f"Largest changes vs {c['label']}",
+                                                     "labels": [x["key"] for x in mv],
+                                                     "series": [{"label": "Change", "values": [x["delta"] for x in mv]}],
+                                                     "format": "money", "diverging": True}, suggestions=sugg[3:])
+    if _has(q, "action", "exception", "flag", "risk", "problem", "issue", "breach", "red flag", "attention"):
+        ex = r.get("exceptions") or []
+        if not ex:
+            return _resp("Nothing breaches your rules in this file.", "exceptions", suggestions=sugg[:3])
+        return _resp(f"{len(ex)} item(s) need action, led by {ex[0]['key']} ({ex[0]['reason']}).", "exceptions",
+                     table={"columns": ["Item", "Reason", "Amount"],
+                            "rows": [[x["key"], x["reason"], money(x["amount"], cur)] for x in ex[:15]]}, suggestions=sugg[:3])
+    if bds and _has(q, "top", "largest", "biggest", "most", "who", "which", "rank", "show", "by "):
+        b = next((b for b in bds if b["label"].lower() in q or b["dimension"].lower() in q), bds[0])
+        rows = b["rows"][:n]
+        text = f"Top {len(rows)} by {b['label']}: " + "; ".join(f"{x['key']} {money(x['amount'], cur)} ({x['share']:.0%})" for x in rows[:5]) + "."
+        return _resp(text, "top", chart={"type": "bar", "title": f"Top {len(rows)} by {b['label']}",
+                                         "labels": [x["key"] for x in rows],
+                                         "series": [{"label": r.get("measure_label") or "Amount", "values": [x["amount"] for x in rows]}],
+                                         "format": "money"}, suggestions=sugg[2:])
+    for b in bds:
+        for x in b["rows"]:
+            if len(x["key"]) > 2 and x["key"].lower() in q:
+                parts = [f"{x['key']}: {money(x['amount'], cur)} ({x['share']:.0%} of total, {x['count']} rows)"]
+                if x.get("prior") is not None:
+                    parts.append(f"was {money(x['prior'], cur)} last time")
+                if x.get("flags"):
+                    parts.append("flags: " + ", ".join(x["flags"]))
+                chart = None
+                if x.get("buckets"):
+                    labels = {a["key"]: a["label"] for a in (r.get("aging") or {}).get("buckets", [])}
+                    chart = {"type": "bar", "title": f"{x['key']} by bucket", "labels": [labels.get(k, k) for k in x["buckets"]],
+                             "series": [{"label": "Amount", "values": list(x["buckets"].values())}], "format": "money"}
+                return _resp("; ".join(parts) + ".", "lookup", chart=chart, suggestions=sugg[:3])
+    return _resp("I can summarise this report, rank the top items, show the aging, compare with the previous file or "
+                 "list what needs action. Try one of these:", "help", suggestions=sugg)
+
+
+REC_SUGGESTIONS = ["Summarise the reconciliation", "What makes up the difference?", "Show outstanding payments",
+                   "What is in the bank but not the GL?", "How were lines matched?"]
+
+
+def _rec(q: str, r: dict) -> dict:
+    """Answers for a bank reconciliation."""
+    cur = r["workspace"]["currency"]
+    if r.get("missing"):
+        return _resp(r["narrative"]["headline"] + " Upload it to reconcile.", "help", suggestions=[])
+    st, ub, ug = r["statement"], r["unmatched_bank"], r["unmatched_gl"]
+    sugg = REC_SUGGESTIONS
+
+    def items_table(items):
+        return {"columns": ["Date", "Description", "Amount", "Category"],
+                "rows": [[x["date"], x["description"], money(x["amount"], cur), x["category"]] for x in items[:20]]}
+
+    if _has(q, "difference", "unexplained", "doesn't tie", "not tie", "off by", "transpos", "why"):
+        tp = [x for x in ub + ug if x["category_key"] == "transposition"]
+        text = f"The unexplained difference is {money(st['difference'] or 0, cur)}."
+        if tp:
+            text += " It looks like a transposition: " + "; ".join(f"{x['id']} {x['description']} ({x['note']})" for x in tp) + "."
+        inv = [x for x in ug if x["category_key"] == "investigate"]
+        if inv:
+            text += f" Also investigate {len(inv)} GL item(s) with no bank match."
+        return _resp(text, "difference", table=items_table(tp + inv) if tp or inv else None, suggestions=sugg[2:])
+    if _has(q, "outstanding", "cheque", "check", "uncleared", "not cleared"):
+        op = [x for x in ug if x["category_key"] == "outstanding_payment"]
+        return _resp(f"{len(op)} outstanding payment(s) totalling {money(st['less_outstanding_payments'], cur)}.",
+                     "outstanding", table=items_table(op), suggestions=sugg[:2])
+    if _has(q, "transit", "deposit"):
+        dt = [x for x in ug if x["category_key"] == "deposit_in_transit"]
+        return _resp(f"{len(dt)} deposit(s) in transit totalling {money(st['add_deposits_in_transit'], cur)}.",
+                     "transit", table=items_table(dt), suggestions=sugg[:2])
+    if _has(q, "bank but not", "not in the gl", "not in gl", "fee", "charge", "interest", "unrecorded", "book"):
+        return _resp(f"{len(ub)} bank line(s) are not in the GL: {money(st['add_bank_credits_not_in_gl'], cur)} of credits "
+                     f"and {money(st['less_bank_charges_not_in_gl'], cur)} of charges to book.", "bank_only",
+                     table=items_table(ub), suggestions=sugg[:2])
+    if _has(q, "match", "rule", "how"):
+        k = r["rec_kpis"]
+        labels = {"exact": "Amount + reference", "amount_date": "Amount + date", "many_to_one": "Batched deposits",
+                  "fuzzy": "Description"}
+        by = k["by_rule"]
+        return _resp(f"{k['matched_count']} lines matched automatically ({k['match_rate']:.0%}). "
+                     + "; ".join(f"{labels.get(a, a)}: {n}" for a, n in by.items()) + ".", "matching",
+                     chart={"type": "bar", "title": "Matches by rule", "labels": [labels.get(a, a) for a in by],
+                            "series": [{"label": "Matches", "values": list(by.values())}], "format": "count"},
+                     suggestions=sugg[:2])
+    if _has(q, "summar", "overview", "status", "ready", "tell me", "how are", "how is"):
+        return _resp(" ".join([r["narrative"]["headline"], *[b["text"] for b in r["narrative"]["bullets"][:4]]]),
+                     "summary", suggestions=sugg[1:4])
+    return _resp("I can explain the difference, list outstanding payments, deposits in transit, bank items not in the "
+                 "GL, or how lines were matched.", "help", suggestions=sugg)
+
+
+def _kpi_text(k: dict, cur: str) -> str:
+    v, f = k.get("value"), k.get("format")
+    if v is None:
+        return "–"
+    if f == "pct":
+        return f"{v:.1%}"
+    if f in ("count", "number"):
+        return f"{v:,.0f}"
+    if f == "days":
+        return f"{v:,.0f} days"
+    return money(v, cur)
+
+
 def answer_offline(question: str, report: dict) -> dict:
     q = " ".join(question.lower().split())
     if not q:
         return _resp("Ask me anything about this report.", "help",
                      suggestions=SUB_SUGGESTIONS.get(report.get("kind"), LEDGER_SUGGESTIONS))
-    out = _subledger(q, report) if report.get("kind") in ("ar", "ap") else _ledger(q, report)
+    kind = report.get("kind")
+    if kind == "custom":
+        out = _custom(q, report)
+    elif kind == "bank_rec":
+        out = _rec(q, report)
+    else:
+        out = _subledger(q, report) if kind in ("ar", "ap") else _ledger(q, report)
     if not out["suggestions"]:
         out["suggestions"] = (SUB_SUGGESTIONS.get(report.get("kind")) or LEDGER_SUGGESTIONS)[:3]
     return out
@@ -367,7 +509,16 @@ def _facts(report: dict) -> dict:
     keep = {"period": report["period_label"], "headline": report["narrative"]["headline"],
             "commentary": [b["text"] for b in report["narrative"]["bullets"]],
             "kpis": {k["label"]: k["value"] for k in report["kpis"]}, "kpi_prior": {k["label"]: k.get("prior") for k in report["kpis"]}}
-    if report.get("kind") not in ("ar", "ap"):
+    if report.get("kind") == "bank_rec":
+        keep["statement"] = report.get("statement")
+        keep["unmatched"] = [{x["description"]: x["amount"]} for x in (report.get("unmatched_bank") or [])
+                             + (report.get("unmatched_gl") or [])][:20]
+    elif report.get("kind") == "custom":
+        keep["breakdowns"] = {b["label"]: {x["key"]: x["amount"] for x in b["rows"][:10]} for b in report.get("breakdowns") or []}
+        if report.get("aging"):
+            keep["aging"] = {a["label"]: a["amount"] for a in report["aging"]["buckets"]}
+        keep["exceptions"] = [{x["key"]: x["amount"]} for x in (report.get("exceptions") or [])[:10]]
+    elif report.get("kind") not in ("ar", "ap"):
         keep["flux"] = [{"account": a["name"], "actual": a["current"], "change": a["var"], "vs_budget": a["bud_var"]}
                         for a in report["flux"]["items"][:8]]
         keep["bridge"] = [{s["label"]: s["value"]} for s in report["bridge"]]
@@ -403,7 +554,53 @@ def ask(question: str, report: dict, provider=None) -> dict:
 # --------------------------------------------------------------------------- long-form memo
 
 
+def _memo_custom(r: dict) -> str:
+    cur = r["workspace"]["currency"]
+    out = [f"# {r.get('title') or r['workspace']['name']} — {r['period_label']}", "", f"**{r['narrative']['headline']}**", "",
+           "## Key figures", "| Measure | Value |", "|---|---:|", *[f"| {k['label']} | {_kpi_text(k, cur)} |" for k in r["kpis"]],
+           "", "## Insights", *[f"- {b['text']}" for b in r["narrative"]["bullets"]]]
+    for b in (r.get("breakdowns") or [])[:2]:
+        out += ["", f"## By {b['label']}", f"| {b['label']} | Amount | Share |", "|---|---:|---:|",
+                *[f"| {x['key']} | {money(x['amount'], cur)} | {x['share']:.0%} |" for x in b["rows"][:10]]]
+    ex = r.get("exceptions") or []
+    if ex:
+        out += ["", "## Needs action", *[f"{i + 1}. **{x['key']}**: {x['reason']} ({money(x['amount'], cur)})"
+                                         for i, x in enumerate(ex[:10])]]
+    q = [c for c in r.get("checks", []) if c["status"] in ("warn", "fail")]
+    if q:
+        out += ["", "## Data checks", *[f"- {c['label']}: {c['detail']}" for c in q]]
+    return "\n".join(out)
+
+
+def _memo_rec(r: dict) -> str:
+    cur = r["workspace"]["currency"]
+    if r.get("missing"):
+        return f"# {r['workspace']['company_name']} — {r['period_label']} bank reconciliation\n\n{r['narrative']['headline']}"
+    st = r["statement"]
+
+    def m(v):
+        return "n/a" if v is None else money(v, cur)
+
+    out = [f"# {r['workspace']['company_name']} — {r['period_label']} bank reconciliation", "",
+           f"**{r['narrative']['headline']}**", "", "## Reconciliation", "| | Amount |", "|---|---:|",
+           f"| Balance per bank statement | {m(st['bank_closing'])} |", f"| Add: deposits in transit | {m(st['add_deposits_in_transit'])} |",
+           f"| Less: outstanding payments | {m(st['less_outstanding_payments'])} |", f"| **Adjusted bank balance** | **{m(st['adjusted_bank'])}** |",
+           f"| Balance per general ledger | {m(st['gl_closing'])} |", f"| Add: bank credits not in GL | {m(st['add_bank_credits_not_in_gl'])} |",
+           f"| Less: bank charges not in GL | {m(st['less_bank_charges_not_in_gl'])} |", f"| **Adjusted GL balance** | **{m(st['adjusted_gl'])}** |",
+           f"| **Unexplained difference** | **{m(st['difference'])}** |", "", "## Commentary",
+           *[f"- {b['text']}" for b in r["narrative"]["bullets"]]]
+    items = r["unmatched_bank"] + r["unmatched_gl"]
+    if items:
+        out += ["", "## Reconciling items", "| Date | Description | Amount | Category |", "|---|---|---:|---|",
+                *[f"| {x['date']} | {x['description']} | {money(x['amount'], cur)} | {x['category']} |" for x in items]]
+    return "\n".join(out)
+
+
 def memo_offline(r: dict) -> str:
+    if r.get("kind") == "custom":
+        return _memo_custom(r)
+    if r.get("kind") == "bank_rec":
+        return _memo_rec(r)
     cur = r["workspace"]["currency"]
     co = r["workspace"]["company_name"]
     out = [f"# {co} — {r['period_label']} {'month-end report' if r.get('kind') not in ('ar', 'ap') else r['vocab']['title'].lower() + ' review'}",

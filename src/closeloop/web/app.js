@@ -193,9 +193,11 @@ const TAB_SETS = {
     ["myreport", "My report"], ["controls", "Close & controls"], ["enhance", "Enhance"], ["history", "History"]],
   ar: [["overview", "Overview"], ["aging", "Aging"], ["parties", "Customers"], ["items", "Open items"], ["controls", "Close & controls"], ["history", "History"]],
   ap: [["overview", "Overview"], ["aging", "Aging"], ["parties", "Vendors"], ["items", "Open items"], ["controls", "Close & controls"], ["history", "History"]],
+  bank_rec: [["overview", "Reconciliation"], ["recitems", "Reconciling items"], ["matches", "Matches"], ["controls", "Checks & sign-off"], ["history", "History"]],
+  custom: [["overview", "Dashboard"], ["setup", "Columns & brief"], ["data", "Data"], ["controls", "Checks"], ["history", "History"]],
 };
 const kindOf = () => (state.report && state.report.kind) || (state.ws && state.ws.kind) || "ledger";
-const KIND_LABEL = { ledger: "Month-end close", ar: "Receivables", ap: "Payables" };
+const KIND_LABEL = { ledger: "Month-end close", ar: "Receivables", ap: "Payables", custom: "Report builder", bank_rec: "Bank reconciliation" };
 
 function setHash() {
   if (state.view === "home") { history.replaceState(null, "", "#/home"); return; }
@@ -266,7 +268,12 @@ function renderChrome() {
   $("#prev-period").disabled = i <= 0;
   $("#next-period").disabled = i >= r.periods.length - 1;
   const setCount = (id, total, open) => { const el = $(id); if (!el) return; el.textContent = total ? (open || "✓") : ""; el.className = "count" + (open ? " alert" : ""); };
-  if (r.kind === "ar" || r.kind === "ap") {
+  if (r.kind === "custom") {
+    // nothing to count
+  } else if (r.kind === "bank_rec") {
+    const all = (r.unmatched_bank || []).concat(r.unmatched_gl || []);
+    setCount("#cnt-rec", all.length, all.filter((x) => !(x.review && x.review.text)).length);
+  } else if (r.kind === "ar" || r.kind === "ap") {
     const hr = r.counterparties.filter((p) => p.risk_level === "high");
     setCount("#cnt-parties", hr.length, hr.filter((p) => !p.note.text).length);
     setCount("#cnt-items", r.duplicates.length, r.duplicates.length);
@@ -279,7 +286,7 @@ function renderChrome() {
 }
 
 function renderTabs() {
-  const counts = { flux: "cnt-flux", anomalies: "cnt-anom", parties: "cnt-parties", items: "cnt-items" };
+  const counts = { flux: "cnt-flux", anomalies: "cnt-anom", parties: "cnt-parties", items: "cnt-items", recitems: "cnt-rec" };
   const kind = kindOf();
   const html = TAB_SETS[kind].map(([t, l]) => `<button role="tab" data-tab="${t}" aria-selected="${t === state.tab}">${esc(l)}${counts[t] ? ` <span class="count" id="${counts[t]}"></span>` : ""}</button>`).join("") + '<span class="tab-ink" id="tab-ink" aria-hidden="true"></span>';
   const nav = $("#tabs");
@@ -301,7 +308,11 @@ function moveInk() {
 function renderTab() {
   if (!state.report) return;
   const sub = state.report.kind === "ar" || state.report.kind === "ap";
-  const fns = sub
+  const fns = state.report.kind === "bank_rec"
+    ? { overview: renderRecOverview, recitems: renderRecItems, matches: renderRecMatches, controls: renderControls, history: renderHistory }
+    : state.report.kind === "custom"
+    ? { overview: renderBuilderDash, setup: renderBuilderSetup, data: renderBuilderData, controls: renderControls, history: renderHistory }
+    : sub
     ? { overview: renderSubOverview, aging: renderAging, parties: renderParties, items: renderItems, controls: renderSubControls, history: renderHistory }
     : { overview: renderOverview, pnl: renderPnl, flux: renderFlux, anomalies: renderAnomalies, accounts: renderAccounts, myreport: renderMyReport, controls: renderControls, enhance: renderEnhance, history: renderHistory };
   const fn = fns[state.tab] || fns.overview;
@@ -508,6 +519,13 @@ function renderAccounts(el) {
 }
 
 /* ------------------------------------------------------------------ controls */
+function checklistCard(r) {
+  if (!r.checklist.length) return "";
+  return `<div class="card"><h3>Close checklist</h3><p class="sub">Items marked <span class="tag">auto</span> tick themselves when the data supports it</p><ul class="checklist">
+        ${r.checklist.map((c) => `<li><label><input type="checkbox" data-key="${c.key}" ${c.done ? "checked" : ""} ${c.auto ? "disabled" : ""}><span class="${c.done ? "done-lbl" : ""}">${esc(c.label)}</span></label>${c.auto ? '<span class="tag">auto</span>' : ""}</li>`).join("")}
+      </ul></div>`;
+}
+
 function renderControls(el) {
   const r = state.report, sc = r.score;
   el.innerHTML = `<div class="grid-2e">
@@ -517,9 +535,7 @@ function renderControls(el) {
     </ul></div>
     <div class="stack">
       <div class="card"><div class="score-wrap">${ring(sc.value, 76)}<div><div class="score-grade">${esc(sc.grade)}</div><div class="muted" style="font-size:12.5px">Close confidence for ${esc(r.period_label)}</div></div></div></div>
-      <div class="card"><h3>Close checklist</h3><p class="sub">Items marked <span class="tag">auto</span> tick themselves when the data supports it</p><ul class="checklist">
-        ${r.checklist.map((c) => `<li><label><input type="checkbox" data-key="${c.key}" ${c.done ? "checked" : ""} ${c.auto ? "disabled" : ""}><span class="${c.done ? "done-lbl" : ""}">${esc(c.label)}</span></label>${c.auto ? '<span class="tag">auto</span>' : ""}</li>`).join("")}
-      </ul></div>
+      ${checklistCard(r)}
     </div></div>`;
   $$(".checklist input:not(:disabled)", el).forEach((cb) => cb.addEventListener("change", async () => {
     try {
@@ -1007,30 +1023,291 @@ async function openMemo() {
   } catch (e) { $("#memo-body").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
+
+/* ------------------------------------------------------------------ report builder (any file) */
+const RAMP = ["var(--seq-1)", "var(--seq-2)", "var(--seq-3)", "var(--seq-4)", "var(--seq-5)", "#7a1a14"];
+
+function stackedChart(el, { labels, series, format = "money", title = "" }) {
+  const n = labels.length;
+  if (!n) { el.innerHTML = ""; return; }
+  const W = Math.max(320, Math.min(900, Math.round(el.clientWidth || 640))), rowH = 26;
+  const totals = labels.map((_, i) => series.reduce((a, s) => a + Math.max(0, s.values[i] || 0), 0));
+  const hi = Math.max(...totals, 1);
+  const m = { l: Math.min(170, Math.round(W * 0.3)), r: 70, t: 4, b: 4 }, H = m.t + m.b + n * rowH;
+  const sx = (v) => (v / hi) * (W - m.l - m.r);
+  const maxCh = Math.floor((m.l - 12) / 6.4);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">`;
+  labels.forEach((lab, i) => {
+    const y0 = m.t + i * rowH + 4, h = rowH - 8; let x = m.l;
+    const t = String(lab);
+    svg += `<text x="${m.l - 10}" y="${y0 + h / 2 + 4}" text-anchor="end" class="bl">${esc(t.length > maxCh ? t.slice(0, maxCh - 1) + "…" : t)}</text>`;
+    series.forEach((s, j) => {
+      const v = Math.max(0, s.values[i] || 0); if (!v) return;
+      const w = Math.max(1, sx(v) - 2);
+      svg += `<rect class="hb" data-tip="${esc(`${lab} · ${s.label}: ${fmtVal(v, format)}`)}" x="${x}" y="${y0}" width="${w}" height="${h}" rx="2" fill="${RAMP[Math.min(j, RAMP.length - 1)]}"/>`;
+      x += sx(v);
+    });
+    svg += `<text x="${x + 6}" y="${y0 + h / 2 + 4}" class="lbl">${fmtVal(totals[i], format, { compact: true })}</text>`;
+  });
+  svg += "</svg>";
+  el.innerHTML = `<div class="legend">${series.map((s, j) => `<span><i class="sq" style="background:${RAMP[Math.min(j, RAMP.length - 1)]}"></i>${esc(s.label)}</span>`).join("")}</div><div class="chart hchart">${svg}</div>`;
+  $$(".hb", el).forEach((r) => { r.addEventListener("mousemove", (e) => showTip(r.dataset.tip, e.clientX, e.clientY)); r.addEventListener("mouseleave", hideTip); });
+}
+
+function drawAnyChart(el, c) {
+  if (c.type === "stacked") return stackedChart(el, c);
+  if (c.type === "line") return lineChart(el, { ...c, series: c.series.map((s, i) => ({ ...s, color: ["var(--s1)", "var(--s2)", "var(--s3)"][i % 3] })) });
+  return barChart(el, c);
+}
+
+const fmtCell = (v, f) => (v === null || v === undefined || v === "" ? "" : ["money", "number", "pct", "days", "count"].includes(f) && typeof v === "number" ? fmtVal(v, f) : esc(v));
+
+function renderBuilderDash(el) {
+  const r = state.report;
+  const cmp = r.comparison;
+  const bd = r.breakdowns || [];
+  el.innerHTML = `
+    <p class="dash-title">${esc(r.title || "Report")} <span class="muted">· ${esc(r.source.filename)}${r.as_of ? " · as of " + esc(r.as_of) : ""} · ${r.rows.toLocaleString()} rows</span></p>
+    ${subKpis(r)}
+    <div class="grid-2">
+      <div class="stack">${(r.charts || []).map((c, i) => `<div class="card"><h3>${esc(c.title)}</h3><div data-chart="${i}" style="margin-top:8px"></div></div>`).join("")}</div>
+      <div class="stack">
+        ${narrativeCard(r)}
+        ${r.exceptions && r.exceptions.length ? `<div class="card"><h3>Needs action</h3><p class="sub">${r.exceptions.length} item${r.exceptions.length > 1 ? "s" : ""} flagged by your rules</p>
+          <ul class="attn">${r.exceptions.slice(0, 12).map((x) => `<li><div><b>${esc(x.key)}</b><div class="muted">${esc(x.reason)}${x.detail ? " · " + esc(x.detail) : ""}</div></div><span class="num">${money(x.amount)}</span></li>`).join("")}</ul></div>` : ""}
+        ${cmp ? `<div class="card"><h3>Versus ${esc(cmp.label || "previous file")}</h3><p class="sub">${money(cmp.total_prior)} → ${money(cmp.total_current)} (${money(cmp.total_current - cmp.total_prior, { signed: true })})</p>
+          ${cmp.new.length ? `<p style="margin:8px 0 4px"><span class="chip good">New</span> ${cmp.new.slice(0, 8).map(esc).join(", ")}${cmp.new.length > 8 ? ` +${cmp.new.length - 8} more` : ""}</p>` : ""}
+          ${cmp.gone.length ? `<p style="margin:4px 0"><span class="chip">Gone</span> ${cmp.gone.slice(0, 8).map(esc).join(", ")}${cmp.gone.length > 8 ? ` +${cmp.gone.length - 8} more` : ""}</p>` : ""}
+          <div class="table-wrap" style="box-shadow:none;margin-top:8px"><table class="t"><thead><tr><th>Largest moves</th><th>Before</th><th>Now</th><th>Change</th></tr></thead><tbody>
+          ${cmp.movers.slice(0, 10).map((m) => `<tr><td class="lft">${esc(m.key)}</td><td>${money(m.prior)}</td><td>${money(m.current)}</td><td class="${m.delta > 0 ? "" : ""}">${money(m.delta, { signed: true })}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+      </div>
+    </div>
+    ${bd.map((b, bi) => breakdownTable(b, bi)).join("")}`;
+  (r.charts || []).forEach((c, i) => drawAnyChart($(`[data-chart="${i}"]`, el), c));
+  bindOverviewActions(el);
+}
+
+function breakdownTable(b, bi) {
+  const rows = b.rows || [];
+  const bk = rows.find((x) => x.buckets) ? Object.keys(rows.find((x) => x.buckets).buckets) : [];
+  const bucketLabels = (state.report.aging && state.report.aging.buckets) ? Object.fromEntries(state.report.aging.buckets.map((x) => [x.key, x.label])) : {};
+  const hasPrior = rows.some((x) => x.prior !== null && x.prior !== undefined);
+  const hasLimit = rows.some((x) => x.limit !== null && x.limit !== undefined);
+  return `<div class="card" style="margin-top:16px"><h3>By ${esc(b.label)}</h3><p class="sub">Top ${rows.length}${b.other ? ` · ${b.other.count} more rolled into Other (${money(b.other.amount)})` : ""}</p>
+    <div class="table-wrap" style="box-shadow:none"><table class="t"><thead><tr><th>${esc(b.label)}</th><th>Amount</th><th>Share</th>${bk.map((k) => `<th>${esc(bucketLabels[k] || k)}</th>`).join("")}${hasPrior ? "<th>Before</th><th>Change</th>" : ""}${hasLimit ? "<th>Limit</th><th>Used</th>" : ""}<th class="lft">Flags</th></tr></thead><tbody>
+    ${rows.map((x) => `<tr class="${x.flags && x.flags.length ? "flag" : ""}"><td class="lft"><b>${esc(x.key)}</b><div class="muted" style="font-size:11.5px">${x.count} row${x.count === 1 ? "" : "s"}</div></td><td>${money(x.amount)}</td><td>${pct(x.share)}</td>
+      ${bk.map((k) => `<td class="${x.buckets && x.buckets[k] ? "" : "muted"}">${x.buckets && x.buckets[k] ? money(x.buckets[k], { compact: true }) : "–"}</td>`).join("")}
+      ${hasPrior ? `<td>${x.prior === null || x.prior === undefined ? '<span class="chip good">New</span>' : money(x.prior)}</td><td>${x.delta === null || x.delta === undefined ? "" : money(x.delta, { signed: true })}</td>` : ""}
+      ${hasLimit ? `<td>${x.limit ? money(x.limit) : "–"}</td><td>${x.utilisation === null || x.utilisation === undefined ? "–" : `<span class="${x.utilisation > 1 ? "dpd d90p" : ""}">${pct(x.utilisation)}</span>`}</td>` : ""}
+      <td class="lft">${(x.flags || []).map((f) => `<span class="chip warn">! ${esc(f)}</span>`).join(" ")}</td></tr>`).join("")}
+    </tbody></table></div></div>`;
+}
+
+function renderBuilderData(el) {
+  const t = state.report.table || { columns: [], rows: [] };
+  const q = (state.dataQuery || "").toLowerCase();
+  const rows = t.rows.filter((r) => !q || r.some((c) => String(c ?? "").toLowerCase().includes(q)));
+  el.innerHTML = `<div class="toolbar"><input class="search" id="data-q" placeholder="Filter rows…" value="${esc(state.dataQuery || "")}"><span class="muted">${Math.min(rows.length, 500).toLocaleString()} of ${rows.length.toLocaleString()} shown · computed columns are included in the Excel export</span></div>
+    <div class="table-wrap" style="max-height:70vh"><table class="t"><thead><tr>${t.columns.map((c) => `<th class="${["money", "number", "pct", "days", "count"].includes(c.format) ? "" : "lft"}">${esc(c.label || c.name)}</th>`).join("")}</tr></thead><tbody>
+    ${rows.slice(0, 500).map((r) => `<tr>${r.map((v, i) => `<td class="${["money", "number", "pct", "days", "count"].includes(t.columns[i].format) ? "" : "lft"}">${fmtCell(v, t.columns[i].format)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></div>`;
+  const inp = $("#data-q", el);
+  inp.addEventListener("input", debounce(() => { state.dataQuery = inp.value; renderBuilderData(el); const n = $("#data-q", el); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 200));
+}
+
+async function renderBuilderSetup(el) {
+  el.innerHTML = '<div class="skel" style="height:300px"></div>';
+  let st;
+  try { st = await api(`/api/workspaces/${state.ws.id}/builder?period=${state.period}`); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const rc = st.recipe, cols = rc.columns || {};
+  const roleOf = (c) => (cols[c.name] && cols[c.name].role) || c.role || "";
+  const labelOf = (c) => (cols[c.name] && cols[c.name].label) || c.name;
+  const names = st.profile.map((c) => c.name);
+  const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
+  const dims = rc.dimensions || [];
+  const ag = rc.aging || {}, cmp = rc.compare || {}, th = rc.thresholds || {};
+  el.innerHTML = `<div class="stack">
+    <div class="card brief"><div class="card-head"><div><h3>Tell CloseLoop what this file is and what you need</h3>
+      <p class="sub">Plain English. Name your columns and say what to compare, group and flag. This is saved and reused every time you upload the next file.</p></div></div>
+      <textarea id="brief" rows="4" placeholder="e.g. This is our customer aging. Balance is the amount outstanding and Due Date drives the aging. Group by Customer and Sales Rep, compare with last month, flag anything over 90 days and customers over their credit limit. Show the top 15.">${esc(st.brief || "")}</textarea>
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:center"><button class="btn btn-primary" id="apply-brief">Apply brief</button><button class="btn" id="reset-recipe">Reset to detected</button><span class="muted" style="font-size:12.5px">Then fine-tune below</span></div>
+      <ul class="brief-notes" id="brief-notes"></ul></div>
+
+    <div class="grid-2e">
+      <div class="card"><h3>Columns</h3><p class="sub">${esc(st.filename)}${st.info.sheet ? " · sheet " + esc(st.info.sheet) : ""} · ${st.info.rows} rows${st.info.title ? " · " + esc(st.info.title) : ""}</p>
+        <div class="table-wrap" style="box-shadow:none;max-height:560px"><table class="t cols"><thead><tr><th>Column</th><th class="lft">Looks like</th><th class="lft">Means</th><th class="lft">Show as</th></tr></thead><tbody>
+        ${st.profile.map((c) => `<tr data-col="${esc(c.name)}"><td class="lft"><b>${esc(c.name)}</b><div class="muted samp">${c.sample.map(esc).join(" · ")}</div></td>
+          <td class="lft"><span class="chip">${esc(c.type)}</span>${c.role && c.confidence < 0.6 ? ' <span class="muted" style="font-size:11px">unsure</span>' : ""}</td>
+          <td class="lft"><select data-role>${opt("", roleOf(c), "—")}${st.roles.map((ro) => opt(ro.key, roleOf(c), ro.label)).join("")}</select></td>
+          <td class="lft"><input data-label value="${esc(labelOf(c))}" maxlength="60"></td></tr>`).join("")}
+        </tbody></table></div></div>
+
+      <div class="card"><h3>What to produce</h3><p class="sub">Measures, groupings, comparisons and rules</p>
+        <div class="settings-grid one">
+          <label class="field"><span>Report title</span><input id="r-title" value="${esc(rc.title || "")}" maxlength="120"></label>
+          <label class="field"><span>Main amount</span><select id="r-measure">${opt("", rc.measure || "", "Count of rows")}${names.map((n) => opt(n, rc.measure || "")).join("")}</select></label>
+          <div class="field"><span>Group by (in order)</span><div class="chip-pick" id="r-dims">${names.map((n) => `<label><input type="checkbox" value="${esc(n)}" ${dims.includes(n) ? "checked" : ""}><span>${esc(n)}${dims.includes(n) ? ` <small>${dims.indexOf(n) + 1}</small>` : ""}</span></label>`).join("")}</div></div>
+          <label class="field check"><input type="checkbox" id="r-aging" ${ag.enabled ? "checked" : ""}><span>Aging analysis</span></label>
+          <label class="field"><span>Age from</span><select id="r-basis">${[["due_date", "Due date"], ["doc_date", "Invoice date"], ["days", "Days column"], ["buckets", "Bucket columns in the file"]].map(([v, l]) => opt(v, ag.basis || "", l)).join("")}</select></label>
+          <label class="field"><span>Bucket edges (days)</span><input id="r-buckets" value="${esc((ag.buckets || [0, 30, 60, 90]).join(", "))}"></label>
+          <label class="field"><span>As of date</span><input id="r-asof" type="date" value="${esc(rc.as_of || st.info.as_of || "")}"></label>
+          <label class="field check"><input type="checkbox" id="r-compare" ${cmp.enabled ? "checked" : ""}><span>Compare with the previous upload</span></label>
+          <label class="field"><span>Match rows on</span><select id="r-key">${opt("", cmp.key || "", "Primary group")}${names.map((n) => opt(n, cmp.key || "")).join("")}</select></label>
+          <label class="field"><span>Show top</span><input id="r-top" type="number" min="3" max="100" value="${rc.top_n || 10}"></label>
+          <label class="field"><span>Flag items older than (days)</span><input id="r-over" type="number" min="1" value="${th.overdue_days ?? 90}"></label>
+          <label class="field"><span>Flag concentration above (%)</span><input id="r-conc" type="number" min="1" max="100" value="${Math.round((th.concentration_pct ?? 0.1) * 100)}"></label>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:8px"><button class="btn btn-primary" id="save-recipe">Build my report</button></div>
+      </div>
+    </div></div>`;
+
+  const notes = (list) => { $("#brief-notes", el).innerHTML = list.map((n) => `<li>${esc(n)}</li>`).join(""); };
+  const after = async (res, msg) => {
+    if (res.notes) notes(res.notes);
+    toast(msg, res.notes && res.notes.length ? res.notes.slice(0, 2).join(" · ") : "Report rebuilt");
+    await loadReport(state.period, { quiet: true });
+  };
+  $("#apply-brief", el).addEventListener("click", async () => {
+    const brief = $("#brief", el).value.trim(); if (!brief) { toast("Write a short brief first", "", "err"); return; }
+    try { const res = await api(`/api/workspaces/${state.ws.id}/builder/recipe`, { method: "PUT", body: { brief } }); await after(res, "Brief applied"); const keep = res.notes; await renderBuilderSetup(el); notes(keep); }
+    catch (e) { toast("Could not apply the brief", e.message, "err"); }
+  });
+  $("#reset-recipe", el).addEventListener("click", async () => {
+    try { const res = await api(`/api/workspaces/${state.ws.id}/builder/recipe`, { method: "PUT", body: { reset: true } }); await after(res, "Reset to detected settings"); renderBuilderSetup(el); }
+    catch (e) { toast("Could not reset", e.message, "err"); }
+  });
+  $("#save-recipe", el).addEventListener("click", async () => {
+    const columns = {};
+    $$("tr[data-col]", el).forEach((tr) => { const role = $("[data-role]", tr).value; columns[tr.dataset.col] = { role: role || null, label: $("[data-label]", tr).value.trim() || tr.dataset.col }; });
+    const recipe = {
+      ...rc, columns, title: $("#r-title", el).value.trim(), measure: $("#r-measure", el).value || null,
+      dimensions: $$("#r-dims input:checked", el).map((i) => i.value),
+      aging: { ...ag, enabled: $("#r-aging", el).checked, basis: $("#r-basis", el).value, buckets: $("#r-buckets", el).value.split(/[,\s]+/).map(Number).filter((n) => Number.isFinite(n)) },
+      as_of: $("#r-asof", el).value || null,
+      compare: { enabled: $("#r-compare", el).checked, key: $("#r-key", el).value || null },
+      top_n: +$("#r-top", el).value || 10,
+      thresholds: { ...th, overdue_days: +$("#r-over", el).value || 90, concentration_pct: (+$("#r-conc", el).value || 10) / 100 },
+    };
+    try { await api(`/api/workspaces/${state.ws.id}/builder/recipe`, { method: "PUT", body: { recipe } }); await after({}, "Report built"); selectTab("overview"); }
+    catch (e) { toast("Could not build the report", e.message, "err"); }
+  });
+}
+
+
+/* ------------------------------------------------------------------ bank reconciliation */
+const REC_CAT = { transposition: "bad", investigate: "bad", unrecorded: "warn", outstanding_payment: "", deposit_in_transit: "", bank_fee: "warn", interest: "warn" };
+
+function recSlots(r) {
+  const slot = (side, title, hint) => {
+    const f = r.files && r.files[side];
+    return `<label class="dropzone rec-slot ${f ? "has" : ""}"><input type="file" data-side="${side}" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
+      <b>${f ? "✓ " : ""}${title}</b><span>${f ? esc(f.filename) : hint}</span><span class="btn btn-sm ${f ? "" : "btn-primary"}">${f ? "Replace" : "Choose file"}</span></label>`;
+  };
+  return `<div class="rec-slots">${slot("bank", "Bank statement", "CSV or Excel export from online banking")}${slot("gl", "GL cash account", "Cash account detail from your ledger")}</div>`;
+}
+
+function bindRecSlots(el) {
+  $$("input[data-side]", el).forEach((i) => i.addEventListener("change", (e) => { if (e.target.files[0]) uploadFile(e.target.files[0], i.dataset.side); e.target.value = ""; }));
+}
+
+function renderRecOverview(el) {
+  const r = state.report;
+  if (r.missing && r.missing.length) {
+    el.innerHTML = `<div class="card"><h3>${esc(r.narrative.headline)}</h3><p class="sub">Drop both files for ${esc(r.period_label)}. Lines are matched on amount and reference, amount and date, batched deposits and description.</p>${recSlots(r)}</div>`;
+    bindRecSlots(el); return;
+  }
+  const st = r.statement, k = r.rec_kpis;
+  const line = (label, v, cls = "") => `<tr class="${cls}"><td class="lft">${esc(label)}</td><td>${v === null || v === undefined ? "n/a" : money(v)}</td></tr>`;
+  const diff = st.difference;
+  el.innerHTML = `${subKpis(r)}
+    <div class="grid-2">
+      <div class="stack">
+        <div class="card"><div class="card-head"><div><h3>Reconciliation statement</h3><p class="sub">${esc(r.period_label)} · bank ${esc(st.bank_closing_source || "")} · GL ${esc(st.gl_closing_source || "")}</p></div></div>
+          <div class="table-wrap" style="box-shadow:none"><table class="t stmt"><tbody>
+          ${line("Balance per bank statement", st.bank_closing, "sub")}${line("Add: deposits in transit", st.add_deposits_in_transit)}${line("Less: outstanding payments", st.less_outstanding_payments ? -st.less_outstanding_payments : 0)}
+          ${line("Adjusted bank balance", st.adjusted_bank, "total")}
+          <tr class="spacer"><td colspan="2"></td></tr>
+          ${line("Balance per general ledger", st.gl_closing, "sub")}${line("Add: bank credits not in GL", st.add_bank_credits_not_in_gl)}${line("Less: bank charges not in GL", st.less_bank_charges_not_in_gl ? -st.less_bank_charges_not_in_gl : 0)}
+          ${line("Adjusted GL balance", st.adjusted_gl, "total")}
+          <tr class="grand ${diff && Math.abs(diff) > 0.004 ? "off" : "ok"}"><td class="lft">${diff && Math.abs(diff) > 0.004 ? "✕ Unexplained difference" : "✓ Reconciled"}</td><td>${money(diff)}</td></tr>
+          </tbody></table></div>
+          ${(st.notes || []).map((n) => `<p class="muted" style="font-size:12.5px">${esc(n)}</p>`).join("")}</div>
+        <div class="card"><h3>How lines were matched</h3><p class="sub">${k.matched_count} of ${k.bank_count + k.gl_count} lines (${pct(k.match_rate)}) matched without manual work</p><div id="rec-rules"></div></div>
+        <div class="card"><h3>Files</h3>${recSlots(r)}</div>
+      </div>
+      <div class="stack">
+        <div class="card"><div class="score-wrap">${ring(r.score.value)}<div><div class="score-grade">${esc(r.score.grade)}</div><div class="muted" style="font-size:12.5px">Reconciliation confidence</div></div></div>
+          <div class="bars">${r.score.components.map((c) => `<div class="bar-row"><span>${esc(c.label)}</span><span class="muted num">${Math.round(c.score * c.weight)}/${c.weight}</span><div class="track"><div class="fill" style="width:${Math.round(c.score * 100)}%"></div></div></div>`).join("")}</div></div>
+        ${narrativeCard(r)}
+        <div class="card"><div class="card-head"><div><h3>Reconciling items</h3><p class="sub">${r.unmatched_bank.length + r.unmatched_gl.length} items explain the gap between bank and GL</p></div><button class="btn btn-sm" data-goto="recitems">Review</button></div>
+          <ul class="attn">${r.unmatched_bank.concat(r.unmatched_gl).slice(0, 8).map((x) => `<li><div><b>${esc(x.description)}</b><div class="muted">${esc(x.date)} · ${esc(x.id.startsWith("B") ? "bank" : "GL")} · ${esc(x.note || "")}</div></div><div style="text-align:right"><div class="num">${money(x.amount)}</div><span class="chip ${REC_CAT[x.category_key] || ""}">${esc(x.category)}</span></div></li>`).join("")}</ul></div>
+      </div>
+    </div>`;
+  const labels = { exact: "Amount + reference", amount_date: "Amount + date", many_to_one: "Batched deposits", fuzzy: "Description" };
+  barChart($("#rec-rules", el), { labels: Object.keys(k.by_rule).map((x) => labels[x] || x), series: [{ label: "Matches", values: Object.values(k.by_rule) }], format: "count", title: "Matches by rule" });
+  bindRecSlots(el);
+  bindOverviewActions(el);
+}
+
+function renderRecItems(el) {
+  const r = state.report;
+  if (r.missing && r.missing.length) return renderRecOverview(el);
+  const card = (x, side) => `<article class="item ${x.review && x.review.text ? "done" : ""}">
+    <div><div class="item-title"><b>${esc(x.description)}</b><span class="num" style="margin-left:auto;font-weight:640">${money(x.amount)}</span></div>
+      <div class="chips"><span class="chip">${side}</span><span class="chip ${REC_CAT[x.category_key] || ""}">${esc(x.category)}</span>${x.stale ? '<span class="chip bad">Stale</span>' : ""}</div>
+      <div class="muted" style="margin-top:8px;font-size:13px">${esc(x.date)}${x.ref ? ` · ref <code>${esc(x.ref)}</code>` : ""} · ${x.age_days} days old · ${esc(x.note || "")}</div></div>
+    ${noteBox({ code: x.id, note: x.review || {} }, "Review note: e.g. cleared 3 Dec, journal JE-1182 posted for fees")}</article>`;
+  el.innerHTML = `<div class="stack">
+    <div><h3 class="sec">In the bank, not in the GL <span class="muted">(${r.unmatched_bank.length})</span></h3><div class="items">${r.unmatched_bank.map((x) => card(x, "Bank")).join("") || '<div class="empty-state"><b>Nothing to book</b>Every bank line is in the GL.</div>'}</div></div>
+    <div><h3 class="sec">In the GL, not yet in the bank <span class="muted">(${r.unmatched_gl.length})</span></h3><div class="items">${r.unmatched_gl.map((x) => card(x, "GL")).join("") || '<div class="empty-state"><b>All cleared</b>Every GL line has cleared the bank.</div>'}</div></div></div>`;
+  bindNotes(el);
+}
+
+function renderRecMatches(el) {
+  const r = state.report;
+  if (r.missing && r.missing.length) return renderRecOverview(el);
+  const f = state.recRule || "all";
+  const rows = r.matches.filter((m) => f === "all" || m.rule === f);
+  const rules = [["all", "All"], ["exact", "Amount + reference"], ["amount_date", "Amount + date"], ["many_to_one", "Batched"], ["fuzzy", "Description"]];
+  el.innerHTML = `<div class="toolbar"><div class="seg" role="group" aria-label="Rule">${rules.map(([k, l]) => `<button data-rule="${k}" aria-pressed="${f === k}">${l}</button>`).join("")}</div><span class="muted">${rows.length} matches</span></div>
+    <div class="table-wrap" style="max-height:70vh"><table class="t"><thead><tr><th>Rule</th><th>Confidence</th><th class="lft">Bank</th><th class="lft">GL</th><th>Days apart</th><th>Amount</th></tr></thead><tbody>
+    ${rows.map((m) => `<tr><td class="lft">${esc(m.rule_label)}</td><td>${pct(m.confidence)}</td>
+      <td class="lft">${m.bank.map((b) => `${esc(b.date)} · ${esc(b.description)}`).join("<br>")}</td>
+      <td class="lft">${m.gl.map((g) => `${esc(g.date)} · ${esc(g.description)}`).join("<br>")}</td><td>${m.days_apart}</td><td>${money(m.amount)}</td></tr>`).join("")}
+    </tbody></table></div>`;
+  $$("[data-rule]", el).forEach((b) => b.addEventListener("click", () => { state.recRule = b.dataset.rule; renderRecMatches(el); }));
+}
+
 /* ------------------------------------------------------------------ actions */
-async function uploadFile(file) {
+async function uploadFile(file, side = null) {
   if (!state.ws) { toast("Create or open a workspace first", "", "err"); return; }
   const fd = new FormData(); fd.append("file", file);
+  if (side) fd.append("side", side);
   toast("Reading " + file.name + "…");
   try {
     const res = await api(`/api/workspaces/${state.ws.id}/upload`, { method: "POST", body: fd });
+    if (res.kind === "bank_rec") {
+      toast(`Loaded ${res.side === "bank" ? "bank statement" : "GL cash"} · ${res.rows} lines`, res.missing.length ? `Now add the ${res.missing[0] === "bank" ? "bank statement" : "GL cash export"}` : "Reconciling…");
+      await loadWorkspaces(); await openWorkspace(state.ws.id, res.periods[0], "overview"); return;
+    }
     const cm = res.column_map || {};
     if (res.detected) toast(`Recognised a ${KIND_LABEL[res.kind].toLowerCase()} file`, res.kind === "ledger" ? "Building the month-end pack" : "Building aging, risk and forecast views");
     toast(`Loaded ${res.periods.length > 1 ? res.periods.length + " months" : periodLabel(res.periods[0])} · ${res.rows} rows`,
       `Detected ${Object.entries(cm).map(([k, v]) => `${k.replace("_", " ")} = "${v}"`).slice(0, 4).join(", ")}`);
     if ((res.unmapped_accounts || []).length) toast(`${res.unmapped_accounts.length} account(s) need mapping`, "Open Enhance → Account mapping", "err");
+    (res.notes || []).slice(0, 2).forEach((n) => toast("Read the file", n));
     (res.warnings || []).forEach((w) => toast("Import note", w));
     await loadWorkspaces();
-    await openWorkspace(state.ws.id, res.periods[res.periods.length - 1], "overview");
+    await openWorkspace(state.ws.id, res.periods[res.periods.length - 1], res.kind === "custom" && !res.has_recipe ? "setup" : "overview");
   } catch (e) { toast("Upload failed", e.message, "err"); }
 }
 
 async function loadDemo() {
   try {
-    toast("Loading demo company…", "Close pack, receivables and payables");
-    const [ws] = await Promise.all(["ledger", "ar", "ap"].map((k) => api("/api/demo?kind=" + k, { method: "POST" })));
+    toast("Loading demo company…", "Close pack, AR, AP, bank rec and an aging report");
+    const [ws] = await Promise.all(["ledger", "ar", "ap", "custom", "bank_rec"].map((k) => api("/api/demo?kind=" + k, { method: "POST" })));
     await loadWorkspaces();
-    toast("Demo loaded", "Three reports with a few month-end surprises to find");
+    toast("Demo loaded", "Five reports with a few month-end surprises to find");
     await openHome();
     return ws;
   } catch (e) { toast("Could not load demo", e.message, "err"); }

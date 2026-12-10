@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -11,10 +12,10 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, assistant
+from . import __version__, assistant, builder, recon
 from . import template as tpl
-from .engine import DEFAULT_CHECKLIST, build_report
-from .export import to_excel, to_html
+from .engine import DEFAULT_CHECKLIST, build_report, period_label
+from .export import markdown_html, rec_excel, to_excel, to_html
 from .formulas import FormulaError, parse
 from .group import build_group
 from .ingest import IngestError, ingest_bytes, parse_period
@@ -26,18 +27,23 @@ from .subledger import CHECKLISTS, build_subledger_report, detect_kind, ingest_d
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
+DEMO_BRIEF = ("This is our customer aging summary. Group by Customer and Sales Rep, compare with last month, "
+              "flag anything over 90 days and customers over their credit limit. Show the top 15.")
+REC_CHECKLIST = [("adjustments_posted", "Bank fees and interest booked in the GL"),
+                 ("prepared", "Reconciliation prepared and attached to the close"),
+                 ("approved", "Reviewed and approved by the controller")]
 PERIOD_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 class WorkspaceIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap)$")
+    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap|custom|bank_rec)$")
 
 
 class WorkspacePatch(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     settings: dict | None = None
-    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap)$")
+    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap|custom|bank_rec)$")
 
 
 class MappingIn(BaseModel):
@@ -68,6 +74,12 @@ class AskIn(BaseModel):
     period: str | None = None
 
 
+class RecipeIn(BaseModel):
+    recipe: dict | None = None
+    brief: str | None = Field(default=None, max_length=4000)
+    reset: bool = False
+
+
 class ChecklistIn(BaseModel):
     done: bool
 
@@ -91,8 +103,126 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(422, "Period must look like YYYY-MM")
         return p
 
+    def custom_periods(wid: str) -> list[str]:
+        return [p["period"] for p in store.list_periods(wid)]
+
+    def load_frame(wid: str, period: str):
+        ds = store.get_dataset(wid, period)
+        if not ds:
+            return None, None, None
+        try:
+            df, info = builder.read_any(ds["content"], ds["filename"], sheet=ds["info"].get("sheet"))
+        except IngestError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return df, info, ds
+
+    def effective_recipe(wid: str, df, info) -> tuple[dict, list[dict], str | None]:
+        prof = builder.profile(df)
+        saved = store.get_recipe(wid)
+        if saved:
+            return saved["recipe"], prof, saved["brief"]
+        return builder.suggest_recipe(prof, info), prof, None
+
+    def make_custom_report(ws: dict, period: str | None) -> dict:
+        wid = ws["id"]
+        periods = custom_periods(wid)
+        if not periods:
+            raise HTTPException(409, "Upload a file to build the first report.")
+        period = period or periods[-1]
+        if period not in periods:
+            raise HTTPException(404, f"No data for {period}.")
+        df, info, ds = load_frame(wid, period)
+        recipe, _prof, _brief = effective_recipe(wid, df, info)
+        recipe = {**recipe, "as_of": recipe.get("as_of") or info.get("as_of")}
+        i = periods.index(period)
+        prior_df = prior_label = None
+        if i > 0:
+            prior_df, _pi, pds = load_frame(wid, periods[i - 1])
+            prior_label = period_label(periods[i - 1])
+        try:
+            res = builder.run(df, recipe, prior_df=prior_df, prior_label=prior_label)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(422, f"Could not build the report: {exc}") from exc
+        checks = [{"key": f"q{n}", "label": q["label"], "status": q["status"], "detail": q.get("detail", ""), "items": []}
+                  for n, q in enumerate(res.get("quality", []))]
+        fails = sum(c["status"] == "fail" for c in checks)
+        warns = sum(c["status"] == "warn" for c in checks)
+        score = max(0, 100 - 25 * fails - 8 * warns)
+        grade = "Ready to publish" if score >= 90 else "Nearly there" if score >= 70 else "Needs review"
+        return {**res, "kind": "custom", "period": period, "period_label": period_label(period), "periods": periods,
+                "source": {"filename": ds["filename"], "uploaded_at": ds["uploaded_at"], "sheet": info.get("sheet"),
+                           "sheets": info.get("sheets", [])},
+                "workspace": {"name": ws["name"], "company_name": ws["settings"].get("company_name") or ws["name"],
+                              "currency": ws["settings"].get("currency", "USD")},
+                "comparatives": {"prior": periods[i - 1] if i else None, "prior_label": prior_label},
+                "checks": checks, "checklist": [],
+                "score": {"value": score, "grade": grade,
+                          "components": [{"key": "data", "label": "Data quality checks", "weight": 100, "score": score / 100}]}}
+
+    def make_rec_report(ws: dict, period: str | None) -> dict:
+        wid = ws["id"]
+        periods = [p["period"] for p in store.list_periods(wid)]
+        if not periods:
+            raise HTTPException(409, "Upload a bank statement and the GL cash export to reconcile.")
+        period = period or periods[-1]
+        if period not in periods:
+            raise HTTPException(404, f"No data for {period}.")
+        files = store.get_rec_files(wid, period)
+        cur = ws["settings"].get("currency", "USD")
+        co = ws["settings"].get("company_name") or ws["name"]
+        base = {"kind": "bank_rec", "period": period, "period_label": period_label(period), "periods": periods,
+                "workspace": {"name": ws["name"], "company_name": co, "currency": cur},
+                "files": {k: {"filename": v["filename"], "uploaded_at": v["uploaded_at"]} for k, v in files.items()},
+                "comparatives": {"prior": None, "prior_label": None}, "checklist": []}
+        missing = [s for s in ("bank", "gl") if s not in files]
+        if missing:
+            what = "bank statement" if missing[0] == "bank" else "GL cash export"
+            return {**base, "missing": missing, "kpis": [], "checks": [], "matches": [], "unmatched_bank": [],
+                    "unmatched_gl": [], "statement": None,
+                    "score": {"value": 0, "grade": "Waiting for data", "components": []},
+                    "narrative": {"headline": f"{period_label(period)}: waiting for the {what}.", "bullets": [],
+                                  "markdown": f"Waiting for the {what}."}}
+        try:
+            bank = recon.ingest_bank(files["bank"]["content"], files["bank"]["filename"])
+            gl = recon.ingest_cash_gl(files["gl"]["content"], files["gl"]["filename"])
+            res = recon.reconcile(bank, gl, period, currency=cur, company_name=co)
+        except (IngestError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        notes = store.get_notes(wid, period)
+        for item in res["unmatched_bank"] + res["unmatched_gl"]:
+            item["review"] = notes.get(item["id"], {})
+        k, st = res["kpis"], res["statement"]
+        kpis = [
+            {"key": "difference", "label": "Unexplained difference", "format": "money", "value": k["difference"],
+             "prior": None, "delta": None, "delta_pct": None, "polarity": 0},
+            {"key": "match_rate", "label": "Matched automatically", "format": "pct", "value": k["match_rate"],
+             "prior": None, "delta": None, "delta_pct": None, "polarity": 1},
+            {"key": "bank_closing", "label": "Bank balance", "format": "money", "value": st["bank_closing"],
+             "prior": None, "delta": None, "delta_pct": None, "polarity": 0},
+            {"key": "gl_closing", "label": "GL balance", "format": "money", "value": st["gl_closing"],
+             "prior": None, "delta": None, "delta_pct": None, "polarity": 0},
+            {"key": "reconciling", "label": "Reconciling items", "format": "count",
+             "value": k["unmatched_bank_count"] + k["unmatched_gl_count"], "prior": None, "delta": None,
+             "delta_pct": None, "polarity": -1},
+            {"key": "outstanding", "label": "Outstanding payments", "format": "money",
+             "value": st["less_outstanding_payments"], "prior": None, "delta": None, "delta_pct": None, "polarity": 0},
+        ]
+        reviewed = all(i["review"].get("text") for i in res["unmatched_bank"] + res["unmatched_gl"])
+        checklist = [
+            {"key": "items_reviewed", "label": "Every reconciling item has a review note", "auto": True, "done": reviewed},
+            {"key": "zero_difference", "label": "No unexplained difference", "auto": True,
+             "done": st["difference"] is not None and abs(st["difference"]) < 0.005},
+            *[{"key": key, "label": label, "auto": False, "done": bool(store.get_checklist(wid, period).get(key))}
+              for key, label in REC_CHECKLIST],
+        ]
+        return {**res, **base, "rec_kpis": k, "kpis": kpis, "checklist": checklist}
+
     def make_report(wid: str, period: str | None) -> dict:
         ws = ws_or_404(wid)
+        if ws["kind"] == "custom":
+            return make_custom_report(ws, period)
+        if ws["kind"] == "bank_rec":
+            return make_rec_report(ws, period)
         if ws["kind"] in ("ar", "ap"):
             docs = store.get_docs(wid)
             if docs.empty:
@@ -167,12 +297,31 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if kind == "ledger":
             ws = store.create_workspace(COMPANY, kind="ledger")
             store.save_lines(ws["id"], generate(), "demo-generator", [])
+        elif kind == "bank_rec":
+            from .sample_data import generate_bank_sample
+            ws = store.create_workspace("Halcyon Cloud · Bank reconciliation (demo)", kind="bank_rec")
+            bank, gl = generate_bank_sample()
+            upload_rec(ws["id"], bank, "Bank_Statement_Nov-26.csv", None, "bank")
+            upload_rec(ws["id"], gl, "GL_Cash_Nov-26.csv", None, "gl")
+        elif kind == "custom":
+            import tempfile
+
+            from .sample_data import write_aging_samples
+            ws = store.create_workspace("Customer aging (builder demo)", kind="custom")
+            with tempfile.TemporaryDirectory() as tmp:
+                for path in sorted(write_aging_samples(tmp), key=lambda p: ("Nov" in p.name, p.name)):
+                    if path.name.startswith("Customer_Aging"):
+                        upload_custom(ws["id"], path.read_bytes(), path.name, None, None)
+            df, info, _ds = load_frame(ws["id"], custom_periods(ws["id"])[-1])
+            prof = builder.profile(df)
+            recipe, _notes = builder.parse_brief(DEMO_BRIEF, prof, builder.suggest_recipe(prof, info))
+            store.save_recipe(ws["id"], recipe, DEMO_BRIEF)
         elif kind in ("ar", "ap"):
             name = "Halcyon Cloud · Receivables (demo)" if kind == "ar" else "Halcyon Cloud · Payables (demo)"
             ws = store.create_workspace(name, kind=kind)
             store.save_docs(ws["id"], register_snapshots(kind), "demo-generator", [])
         else:
-            raise HTTPException(422, "kind must be ledger, ar or ap")
+            raise HTTPException(422, "kind must be ledger, ar, ap, custom or bank_rec")
         return store.get_workspace(ws["id"])
 
     @app.get("/api/portfolio")
@@ -208,7 +357,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ data
     @app.post("/api/workspaces/{wid}/upload")
-    async def upload(wid: str, file: UploadFile = File(...), period: str | None = Form(default=None)):
+    async def upload(wid: str, file: UploadFile = File(...), period: str | None = Form(default=None),
+                     side: str | None = Form(default=None)):
         ws = ws_or_404(wid)
         content = await file.read()
         if len(content) > MAX_UPLOAD:
@@ -217,12 +367,30 @@ def create_app(db_path: str | None = None) -> FastAPI:
             period = parse_period(period) or check_period(period)
         fname = file.filename or "upload.csv"
         kind, reason = ws["kind"], None
+        if kind == "custom":
+            return upload_custom(wid, content, fname, period, None)
+        if kind == "bank_rec":
+            return upload_rec(wid, content, fname, period, side)
         try:
             if kind is None:
-                kind, reason = detect_kind(peek_headers(content, fname), fname)
+                try:
+                    kind, reason = detect_kind(peek_headers(content, fname), fname)
+                except IngestError:
+                    kind = None
+                if kind is None or (kind == "ledger" and not looks_like_ledger(content, fname)):
+                    store.set_kind(wid, "custom")
+                    return upload_custom(wid, content, fname, period,
+                                         "Not a trial balance or invoice register, so opening it in the Report Builder")
                 store.set_kind(wid, kind)
             if kind in ("ar", "ap"):
-                dres = ingest_docs(content, fname, period=period)
+                try:
+                    dres = ingest_docs(content, fname, period=period)
+                except IngestError:
+                    if ws["kind"] is not None:
+                        raise
+                    store.set_kind(wid, "custom")
+                    return upload_custom(wid, content, fname, period,
+                                         "Looks like a summary rather than an invoice list, so opening it in the Report Builder")
                 saved = store.save_docs(wid, dres.docs, fname, dres.warnings)
                 return {"periods": saved, "rows": int(len(dres.docs)), "column_map": dres.column_map, "kind": kind,
                         "detected": reason, "warnings": dres.warnings, "sign_convention": None,
@@ -238,9 +406,110 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return {
             "periods": saved, "rows": int(len(res.lines)), "column_map": res.column_map, "kind": "ledger",
             "detected": reason,
-            "warnings": res.warnings, "sign_convention": prep.sign_convention,
+            "warnings": res.warnings, "notes": getattr(res, "notes", []), "sign_convention": prep.sign_convention,
             "unmapped_accounts": unmapped, "workspace": store.get_workspace(wid),
         }
+
+    def looks_like_ledger(content: bytes, fname: str) -> bool:
+        try:
+            ingest_bytes(content, fname)
+            return True
+        except IngestError:
+            return False
+
+    def guess_side(content: bytes, fname: str, wid: str, period: str | None) -> str:
+        n = fname.lower()
+        if re.search(r"bank|statement|stmt", n):
+            return "bank"
+        if re.search(r"\bgl\b|_gl|gl_|ledger|cash ?book|journal", n):
+            return "gl"
+        head = content[:4000].decode("utf-8", "ignore").lower()
+        bank_hits = sum(w in head for w in ("money in", "money out", "withdrawal", "deposit", "narrative", "statement"))
+        gl_hits = sum(w in head for w in ("journal", "account", "opening balance", "posting", "gl ", "ledger"))
+        if bank_hits != gl_hits:
+            return "bank" if bank_hits > gl_hits else "gl"
+        have = store.get_rec_files(wid, period) if period else {}
+        return "gl" if "bank" in have else "bank"
+
+    def upload_rec(wid: str, content: bytes, fname: str, period: str | None, side: str | None) -> dict:
+        if side not in (None, "", "bank", "gl"):
+            raise HTTPException(422, "side must be bank or gl")
+        side = side or guess_side(content, fname, wid, period)
+        try:
+            res = (recon.ingest_bank if side == "bank" else recon.ingest_cash_gl)(content, fname)
+        except IngestError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not res.rows:
+            raise HTTPException(422, "No transactions found in the file.")
+        period = period or res.period
+        store.save_rec_file(wid, period, side, fname, content, len(res.rows), res.warnings)
+        have = store.get_rec_files(wid, period)
+        return {"periods": [period], "rows": len(res.rows), "kind": "bank_rec", "side": side,
+                "missing": [s for s in ("bank", "gl") if s not in have], "detected": None, "warnings": res.warnings,
+                "column_map": res.column_map, "unmapped_accounts": [], "sign_convention": None,
+                "workspace": store.get_workspace(wid)}
+
+    def upload_custom(wid: str, content: bytes, fname: str, period: str | None, reason: str | None) -> dict:
+        try:
+            df, info = builder.read_any(content, fname)
+        except IngestError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if df.empty:
+            raise HTTPException(422, "No data rows found in the file.")
+        as_of = info.get("as_of")
+        period = period or (as_of[:7] if as_of else None) or parse_period(fname)
+        warnings = [] if period else ["No date found in the title or filename; filed under this month."]
+        period = period or date.today().strftime("%Y-%m")
+        store.save_dataset(wid, period, fname, content, info, int(len(df)), warnings)
+        prof = builder.profile(df)
+        return {"periods": [period], "rows": int(len(df)), "kind": "custom", "detected": reason, "warnings": warnings,
+                "column_map": {}, "unmapped_accounts": [], "sign_convention": None, "info": info,
+                "profile": prof, "has_recipe": store.get_recipe(wid) is not None,
+                "workspace": store.get_workspace(wid)}
+
+    # ------------------------------------------------------------------ report builder
+    def custom_ws(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        if ws["kind"] != "custom":
+            raise HTTPException(422, "The Report Builder is for 'Any file' workspaces.")
+        return ws
+
+    @app.get("/api/workspaces/{wid}/builder")
+    def builder_state(wid: str, period: str | None = None):
+        custom_ws(wid)
+        periods = custom_periods(wid)
+        if not periods:
+            raise HTTPException(409, "Upload a file first.")
+        period = check_period(period) if period else periods[-1]
+        df, info, ds = load_frame(wid, period)
+        if df is None:
+            raise HTTPException(404, f"No data for {period}.")
+        recipe, prof, brief = effective_recipe(wid, df, info)
+        return {"period": period, "filename": ds["filename"], "info": info, "profile": prof, "recipe": recipe,
+                "brief": brief, "saved": store.get_recipe(wid) is not None, "roles": builder.ROLES}
+
+    @app.put("/api/workspaces/{wid}/builder/recipe")
+    def builder_recipe(wid: str, body: RecipeIn):
+        custom_ws(wid)
+        periods = custom_periods(wid)
+        if not periods:
+            raise HTTPException(409, "Upload a file first.")
+        df, info, _ds = load_frame(wid, periods[-1])
+        prof = builder.profile(df)
+        if body.reset:
+            recipe, brief = builder.suggest_recipe(prof, info), None
+        else:
+            saved = store.get_recipe(wid)
+            recipe = body.recipe or (saved["recipe"] if saved else builder.suggest_recipe(prof, info))
+            brief = body.brief if body.brief is not None else (saved["brief"] if saved else None)
+        notes: list[str] = []
+        if body.brief:
+            recipe, notes = builder.parse_brief(body.brief, prof, recipe)
+        bad = [c for c in recipe.get("columns", {}) if c not in set(df.columns)]
+        if bad:
+            raise HTTPException(422, f"Unknown column(s): {', '.join(bad[:5])}")
+        store.save_recipe(wid, recipe, brief)
+        return {"recipe": recipe, "notes": notes}
 
     @app.get("/api/workspaces/{wid}/periods")
     def periods(wid: str):
@@ -263,6 +532,18 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, period: str | None = None):
+        if ws_or_404(wid)["kind"] == "bank_rec":
+            r = make_report(wid, check_period(period) if period else None)
+            if r.get("missing"):
+                raise HTTPException(409, "Upload both files before exporting.")
+            return Response(rec_excel(r), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f'attachment; filename="bank_rec_{r["period"]}.xlsx"'})
+        if ws_or_404(wid)["kind"] == "custom":
+            r = make_report(wid, check_period(period) if period else None)
+            data = builder.to_excel(r, r["workspace"]["company_name"])
+            name = re.sub(r"[^A-Za-z0-9]+", "_", r.get("title") or "report").strip("_") or "report"
+            return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f'attachment; filename="{name}_{r["period"]}.xlsx"'})
         r = make_report(wid, check_period(period) if period else None)
         name = re.sub(r"[^A-Za-z0-9]+", "_", r["workspace"]["name"]).strip("_") or "report"
         return Response(to_excel(r), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -270,6 +551,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/api/workspaces/{wid}/export.html", response_class=HTMLResponse)
     def export_html(wid: str, period: str | None = None):
+        if ws_or_404(wid)["kind"] in ("custom", "bank_rec"):
+            r = make_report(wid, check_period(period) if period else None)
+            return markdown_html(assistant.memo_offline(r), f"{r.get('title') or r['workspace']['name']} — {r['period_label']}")
         return to_html(make_report(wid, check_period(period) if period else None))
 
     # ------------------------------------------------------------------ enhance
@@ -331,8 +615,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.put("/api/workspaces/{wid}/checklist/{period}/{key}")
     def set_checklist(wid: str, period: str, key: str, body: ChecklistIn):
         ws = ws_or_404(wid)
-        items = CHECKLISTS[ws["kind"]] if ws["kind"] in ("ar", "ap") else DEFAULT_CHECKLIST
-        valid = {k for k, _, auto in items if not auto}
+        if ws["kind"] == "bank_rec":
+            valid = {k for k, _ in REC_CHECKLIST}
+        else:
+            items = CHECKLISTS[ws["kind"]] if ws["kind"] in ("ar", "ap") else DEFAULT_CHECKLIST
+            valid = {k for k, _, auto in items if not auto}
         if key not in valid:
             raise HTTPException(422, "Unknown or automatic checklist item")
         store.set_checklist(wid, check_period(period), key, body.done)
@@ -341,7 +628,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     # ------------------------------------------------------------------ bring-your-own report
     def ledger_ws(wid: str) -> dict:
         ws = ws_or_404(wid)
-        if ws["kind"] in ("ar", "ap"):
+        if ws["kind"] in ("ar", "ap", "custom", "bank_rec"):
             raise HTTPException(422, "Report templates are available for trial balance / GL workspaces.")
         return ws
 

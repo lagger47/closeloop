@@ -578,3 +578,40 @@ a.btn-primary { color: var(--surface); }
 .group-tiles .muted { font-size: 11.5px; }
 .group-cf { margin-top: 16px; }
 .group-cf svg text.lbl { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* report builder */
+.dash-title { font-size: 18px; font-weight: 620; margin: 0 0 14px; letter-spacing: -.01em; }
+.dash-title .muted { font-size: 13px; font-weight: 450; }
+.brief textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface); resize: vertical; line-height: 1.5; }
+.brief textarea:focus { outline: none; border-color: var(--ink); }
+.brief-notes { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-notes li { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--good-bg); color: var(--good); }
+.brief-notes li::before { content: "✓ "; }
+.t.cols td { vertical-align: top; }
+.t.cols select, .t.cols input { padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); max-width: 170px; }
+.samp { font-size: 11.5px; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-grid.one { grid-template-columns: 1fr 1fr; }
+.field.check { flex-direction: row; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.chip-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-pick input { position: absolute; opacity: 0; pointer-events: none; }
+.chip-pick span { display: inline-block; font-size: 12px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line-strong); cursor: pointer; }
+.chip-pick input:checked + span { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.chip-pick input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chip-pick small { opacity: .7; }
+.modules .mod-wide { grid-column: 1 / -1; border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.kind-pick label:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* bank reconciliation */
+.rec-slots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.rec-slot { margin-top: 0; padding: 22px 16px; }
+.rec-slot.has { border-style: solid; border-color: var(--line); }
+.rec-slot.has b { color: var(--good); }
+.t.stmt td { padding: 7px 12px; }
+.t.stmt tr.sub td { font-weight: 560; }
+.t.stmt tr.total td { font-weight: 640; border-top: 1px solid var(--line-strong); }
+.t.stmt tr.spacer td { border: 0; padding: 4px; }
+.t.stmt tr.grand td { font-weight: 680; border-top: 2px solid var(--ink); border-bottom: 3px double var(--ink); }
+.t.stmt tr.grand.off td { color: var(--bad); }
+.t.stmt tr.grand.ok td { color: var(--good); }
+h3.sec { font-size: 15px; margin: 4px 0 10px; }
+@media (max-width: 900px) { .rec-slots { grid-template-columns: 1fr; } }

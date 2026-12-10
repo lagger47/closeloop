@@ -473,3 +473,119 @@ td:first-child,th:first-child{{text-align:left}}th{{font-size:12px;color:#666;fo
 
 def _share(x) -> str:
     return "" if x is None else f"{x:.1%}"
+
+
+def markdown_html(md: str, title: str) -> str:
+    """Printable HTML from the memo Markdown (headings, bullets, numbered lists, tables, bold)."""
+    import re
+
+    def inline(t: str) -> str:
+        return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", re.sub(r"(?<!\*)_(.+?)_(?!\w)", r"<i>\1</i>", _h(t)))
+
+    out, lines, i = [], md.splitlines(), 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("#"):
+            n = len(ln) - len(ln.lstrip("#"))
+            out.append(f"<h{n}>{inline(ln[n:].strip())}</h{n}>")
+            i += 1
+        elif ln.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append([c.strip() for c in lines[i].strip("|").split("|")])
+                i += 1
+            head, body = rows[0], [r for r in rows[1:] if not all(set(c) <= set("-: ") for c in r)]
+            out.append("<table><thead><tr>" + "".join(f"<th>{inline(c)}</th>" for c in head) + "</tr></thead><tbody>"
+                       + "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in body)
+                       + "</tbody></table>")
+        elif re.match(r"^(- |\d+\. )", ln):
+            tag = "ol" if ln[0].isdigit() else "ul"
+            items = []
+            while i < len(lines) and re.match(r"^(- |\d+\. )", lines[i]):
+                text = re.sub(r"^(- |\d+\. )", "", lines[i])
+                items.append(f"<li>{inline(text)}</li>")
+                i += 1
+            out.append(f"<{tag}>{''.join(items)}</{tag}>")
+        else:
+            if ln.strip():
+                out.append(f"<p>{inline(ln)}</p>")
+            i += 1
+    style = ("body{font:14px/1.55 system-ui,-apple-system,'Segoe UI',sans-serif;color:#191919;background:#fbfaf7;margin:0;"
+             "padding:48px}main{max-width:900px;margin:auto;background:#fff;padding:40px 48px;border:1px solid #e6e3dc;"
+             "border-radius:12px}h1{font-size:24px;margin:0 0 12px}h2{font-size:16px;margin:26px 0 8px}"
+             "table{border-collapse:collapse;width:100%;margin:8px 0;font-variant-numeric:tabular-nums}"
+             "th,td{padding:6px 10px;border-bottom:1px solid #ecebe6;text-align:right}th:first-child,td:first-child"
+             "{text-align:left}th{color:#666;font-weight:520;font-size:12px}@media print{body{padding:0;background:#fff}"
+             "main{border:0;padding:0}}")
+    return (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>{_h(title)}</title><style>{style}</style>"
+            f"</head><body><main>{''.join(out)}</main></body></html>")
+
+
+def rec_excel(r: dict) -> bytes:
+    """Bank reconciliation workpaper: Statement, Reconciling items, Matches, Checks."""
+    cur = r["workspace"]["currency"]
+    mfmt = _money_fmt(cur)
+    st = r["statement"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Reconciliation"
+    row = _title(ws, r, "Bank reconciliation")
+    ws.cell(row=row, column=1, value=r["narrative"]["headline"]).font = Font(bold=True, size=12)
+    lines = [("Balance per bank statement", st["bank_closing"], True), ("Add: deposits in transit", st["add_deposits_in_transit"], False),
+             ("Less: outstanding payments", -(st["less_outstanding_payments"] or 0), False),
+             ("Adjusted bank balance", st["adjusted_bank"], True), (None, None, False),
+             ("Balance per general ledger", st["gl_closing"], True),
+             ("Add: bank credits not in GL", st["add_bank_credits_not_in_gl"], False),
+             ("Less: bank charges not in GL", -(st["less_bank_charges_not_in_gl"] or 0), False),
+             ("Adjusted GL balance", st["adjusted_gl"], True), (None, None, False),
+             ("Unexplained difference", st["difference"], True)]
+    row += 2
+    for label, v, bold in lines:
+        row += 1
+        if label is None:
+            continue
+        ws.cell(row=row, column=1, value=label).font = Font(bold=bold)
+        c = ws.cell(row=row, column=2, value=v)
+        c.number_format, c.font = mfmt, Font(bold=bold, color=BAD if label.startswith("Unexplained") and v else INK)
+    for n in st.get("notes") or []:
+        row += 1
+        ws.cell(row=row, column=1, value=n).font = Font(italic=True, color=MUTED)
+    _widths(ws, [44, 18])
+
+    ws = wb.create_sheet("Reconciling items")
+    _header(ws, 1, ["Side", "ID", "Date", "Description", "Reference", "Amount", "Category", "Age (days)", "Note", "Review"])
+    i = 1
+    for side, items in (("Bank", r["unmatched_bank"]), ("GL", r["unmatched_gl"])):
+        for x in items:
+            i += 1
+            vals = [side, x["id"], x["date"], x["description"], x["ref"], x["amount"], x["category"], x.get("age_days"),
+                    x.get("note", ""), (x.get("review") or {}).get("text", "")]
+            for j, v in enumerate(vals, start=1):
+                c = ws.cell(row=i, column=j, value=v)
+                if j == 6:
+                    c.number_format = mfmt
+    _widths(ws, [8, 8, 12, 40, 14, 16, 26, 11, 36, 36])
+    ws.freeze_panes = "A2"
+
+    ws = wb.create_sheet("Matches")
+    _header(ws, 1, ["Match", "Rule", "Confidence", "Amount", "Days apart", "Bank lines", "GL lines"])
+    for i, m in enumerate(r["matches"], start=2):
+        vals = [m["id"], m["rule_label"], m["confidence"], m["amount"], m["days_apart"],
+                "; ".join(f"{b['date']} {b['description']}" for b in m["bank"]),
+                "; ".join(f"{g['date']} {g['description']}" for g in m["gl"])]
+        for j, v in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=v)
+            c.number_format = mfmt if j == 4 else ("0%" if j == 3 else c.number_format)
+    _widths(ws, [8, 22, 11, 16, 11, 50, 50])
+    ws.freeze_panes = "A2"
+
+    ws = wb.create_sheet("Checks")
+    _header(ws, 1, ["Check", "Status", "Detail"])
+    for i, c in enumerate(r["checks"], start=2):
+        ws.cell(row=i, column=1, value=c["label"])
+        ws.cell(row=i, column=2, value=c["status"].upper()).font = Font(bold=True, color=GOOD if c["status"] == "pass" else BAD)
+        ws.cell(row=i, column=3, value=c["detail"])
+    _widths(ws, [44, 10, 80])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
