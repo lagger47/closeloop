@@ -72,11 +72,24 @@ def _idle(alive) -> None:
         pass
 
 
+def _set_windows_app_id() -> None:
+    """Give Windows a stable app identity so the taskbar groups us under our own name and icon."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Halcyon.CloseLoop")
+    except Exception:
+        pass
+
+
 def run() -> int:
     import uvicorn
 
     from .api import create_app
 
+    _set_windows_app_id()
     home = data_dir()
     db_path = str(home / "closeloop.db")
     _ensure_samples(home / "samples")

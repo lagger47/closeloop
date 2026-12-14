@@ -14,6 +14,9 @@ block_cipher = None
 
 # SPECPATH is the folder holding this spec (packaging/); the entry script is one level up.
 ENTRY = os.path.join(os.path.dirname(SPECPATH) or ".", "entry_desktop.py")
+ICON = os.path.join(SPECPATH, "icon.ico")
+if not os.path.exists(ICON):
+    ICON = None
 
 # The web UI (index.html, app.js, styles.css) ships as package data under closeloop/web.
 datas = collect_data_files("closeloop", includes=["web/*"])
@@ -55,5 +58,5 @@ exe = EXE(
     console=False,  # no terminal window; the app opens in its own window
     disable_windowed_traceback=False,
     argv_emulation=False,
-    icon=None,
+    icon=ICON,
 )
