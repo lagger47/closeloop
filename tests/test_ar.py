@@ -136,6 +136,43 @@ def test_classification_preview_and_collectible_book():
     assert rep["team"]["deductions"] == 50
 
 
+def test_collections_split_by_aging_bucket_and_baseline_attainment():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 500],
+    ])
+    day2 = _snap([  # INV1 (current) paid in full, INV2 (past due) paid in full
+        ["100", "Acme", "INVX", "DR", "Current", "NA", "P1", 200],
+    ])
+    rep = ar.run([("2026-01-01", day1), ("2026-01-02", day2)], _mapping(), _analyst_map(),
+                 dimension="credit_analyst", baseline={"basis": "open", "pct": 0.5, "overrides": {}})
+    row = {r["name"]: r for r in rep["rows"]}["Alice"]
+    by = row["collected_by_bucket"]
+    assert round(by["Current"]) == 1000 and round(by["Past due"]) == 500
+    # target = 50% of today's open (INVX 200) = 100; collected 1500 -> attainment 15x
+    assert round(row["target"]) == 100
+    assert round(row["attainment"]) == 15
+    assert rep["team"]["collected_by_bucket"]["Past due"] == 500
+
+
+def test_analyst_report_gives_daily_bucketed_detail():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Overdue", "NA", "P1", 900],
+        ["200", "Globex", "INV2", "DR", "Current", "EU", "P2", 600],
+    ])
+    day2 = _snap([
+        ["200", "Globex", "INV2", "DR", "Current", "EU", "P2", 600],  # Alice's INV1 collected
+    ])
+    det = ar.analyst_report([("2026-01-01", day1), ("2026-01-02", day2)], _mapping(), _analyst_map(),
+                            "credit_analyst", "Alice")
+    assert det["name"] == "Alice"
+    assert len(det["daily"]) == 2
+    last = det["daily"][-1]
+    assert round(last["collected"]) == 900
+    assert round(last["by_bucket"]["Past due"]) == 900
+    assert det["customers"] and det["customers"][0]["name"] == "Acme"
+
+
 def test_analyst_map_parsing_handles_float_customer_numbers_and_dispute_fallback():
     df = pd.DataFrame({
         "Customer": [19000000.0, 19000001],

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,12 @@ from .store import NotFound, Store
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
+PARSE_CACHE_MAX = 40          # raw parsed frames kept in memory (≈ one busy portfolio's history)
+PREP_CACHE_MAX = 8            # prepared engine states (tidy frames + day-on-day diffs) per process
+
+
+def _sig(obj) -> str:
+    return hashlib.md5(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()  # noqa: S324
 DATE_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 DATE_IN_NAME_RX = re.compile(r"(\d{4}-\d{2}-\d{2})")
 FILTER_OPS = ("in", "not in", "==", "!=", ">", "<", ">=", "<=", "contains", "startswith")
@@ -59,6 +66,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
                   description="Daily global AR report in, management views out: AR by analyst, region, "
                               "plant, customer and more, with collections and deductions tracking.")
     app.state.store = store
+    app.state.parse_cache = {}
+    app.state.prep_cache = {}
 
     # -------------------------------------------------------------- helpers
     def ws_or_404(wid: str) -> dict:
@@ -77,15 +86,28 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return None
 
     def snapshots(wid: str) -> tuple[list[tuple[str, object]], dict | None]:
+        # Parsing a 6-7 MB ERP export with pandas is the dominant cost, and build() runs on every
+        # render, filter, day-step and dimension switch. Parse each file once and cache the frame,
+        # keyed by (workspace, day, upload time) so a re-upload of a day invalidates its entry.
         snaps: list[tuple[str, object]] = []
         info_latest: dict | None = None
+        cache = app.state.parse_cache
         for ds in store.get_all_snapshots(wid):
-            try:
-                df, info = builder.read_any(ds["content"], ds["filename"], sheet=ds["info"].get("sheet"))
-            except IngestError:
-                continue
-            if df.empty:
-                continue
+            key = (wid, ds["period"], ds["uploaded_at"])
+            hit = cache.get(key)
+            if hit is None:
+                try:
+                    df, info = builder.read_any(ds["content"], ds["filename"], sheet=ds["info"].get("sheet"))
+                except IngestError:
+                    continue
+                if df.empty:
+                    continue
+                hit = (df, info)
+                cache[key] = hit
+                if len(cache) > PARSE_CACHE_MAX:      # bound memory: drop oldest entries
+                    for stale in list(cache)[: len(cache) - PARSE_CACHE_MAX]:
+                        cache.pop(stale, None)
+            df, info = hit
             snaps.append((ds["period"], df))
             info_latest = info
         return snaps, info_latest
@@ -94,6 +116,24 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if ws.get("column_map"):
             return ws["column_map"]
         return ar.suggest_mapping(builder.profile(latest_df), info)
+
+    def prepared(wid: str, snaps, mapping: dict, amap: dict) -> tuple:
+        # Parsing every snapshot into tidy frames + day-on-day diffs (ar._prepare) is the heavy
+        # step and is identical across dimension / filter / day-step / analyst-drill calls. Cache it,
+        # keyed by the days + their upload times + the mapping and analyst-map in force, so a new
+        # upload or a mapping edit recomputes while ordinary clicks reuse it.
+        sig = (tuple((p["period"], p["uploaded_at"]) for p in store.list_periods(wid)),
+               _sig(mapping), _sig(amap))
+        key = (wid, sig)
+        cache = app.state.prep_cache
+        hit = cache.get(key)
+        if hit is None:
+            hit = ar._prepare(snaps, mapping, amap)
+            cache[key] = hit
+            if len(cache) > PREP_CACHE_MAX:
+                for stale in list(cache)[: len(cache) - PREP_CACHE_MAX]:
+                    cache.pop(stale, None)
+        return hit
 
     def analyst_map(wid: str) -> dict:
         stored = store.get_analyst_map(wid)
@@ -129,9 +169,12 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if as_of not in by_date:
             raise HTTPException(404, f"No snapshot for {as_of}.")
         mapping = mapping_for(ws, by_date[periods[-1]], info)
+        amap = analyst_map(wid)
         try:
-            res = ar.run(snaps, mapping, analyst_map(wid), as_of=as_of,
-                         dimension=dimension or "credit_analyst", filters=filters, top_n=top_n)
+            prep = prepared(wid, snaps, mapping, amap)
+            res = ar.run(snaps, mapping, amap, as_of=as_of,
+                         dimension=dimension or "credit_analyst", filters=filters, top_n=top_n,
+                         baseline=ws["settings"].get("baseline"), prepared=prep)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         cur = ws["settings"].get("currency", "USD")
@@ -169,7 +212,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def meta():
         return {"version": __version__, "company": COMPANY, "roles": ar.ROLES,
                 "dimensions": ar.DIMENSIONS, "types": ar.TYPES, "ops": ar.OPS,
-                "analyst_columns": ar.ANALYST_MAP_COLUMNS}
+                "analyst_columns": ar.ANALYST_MAP_COLUMNS, "default_baseline": ar.DEFAULT_BASELINE,
+                "baseline_bases": [{"key": "open", "label": "Total AR"}, {"key": "past_due", "label": "Past due"}]}
 
     # -------------------------------------------------------------- workspaces
     @app.get("/api/workspaces")
@@ -345,6 +389,24 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def report(wid: str, as_of: str | None = None, dimension: str | None = None,
                filters: str | None = None, top_n: int | None = None):
         return build(wid, as_of, dimension, parse_filters(filters), top_n)
+
+    @app.get("/api/workspaces/{wid}/analyst")
+    def analyst_detail(wid: str, name: str, dimension: str = "credit_analyst", as_of: str | None = None):
+        ws = ws_or_404(wid)
+        snaps, info = snapshots(wid)
+        if not snaps:
+            raise HTTPException(409, "Upload a daily global AR report first.")
+        mapping = mapping_for(ws, dict(snaps)[sorted(dict(snaps))[-1]], info)
+        amap = analyst_map(wid)
+        try:
+            prep = prepared(wid, snaps, mapping, amap)
+            res = ar.analyst_report(snaps, mapping, amap, dimension, name, as_of=as_of,
+                                    baseline=ws["settings"].get("baseline"), prepared=prep)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        res["currency"] = ws["settings"].get("currency", "USD")
+        res["period_labels"] = {p: period_label(p) for p in res["periods"]}
+        return res
 
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):

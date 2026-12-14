@@ -9,6 +9,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
 const state = {
   meta: null, workspaces: [], ws: null, report: null,
   dimension: "credit_analyst", filters: [], asOf: null, tab: "overview", topN: null,
+  analystDim: "credit_analyst", analyst: null, baseline: null,
 };
 
 /* ------------------------------------------------------------------ api */
@@ -53,45 +54,66 @@ function toast(msg, kind = "") {
   setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3200);
 }
 
-/* ------------------------------------------------------------------ charts (hand-built SVG) */
-const PALETTE = ["#3b6fb6", "#38a169", "#d98c2b", "#9b5bb8", "#4aa3a3", "#c2556a", "#7a8699", "#b0893f"];
+/* ------------------------------------------------------------------ charts (hand-built SVG)
+   Colour discipline (see dataviz guidance):
+   • a single-measure ranking is ONE series -> one hue, not a rainbow;
+   • aging buckets are an ordered severity ramp (fresh green -> critical red), the same everywhere;
+   • distinct series (lines) use the validated categorical order. */
+const SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const PALETTE = SERIES;                       // legacy alias
+const C_AR = "#257de0", C_PASTDUE = "#ec4647", C_COLLECT = "#00b894", C_TARGET = "#9aa0a6";
+const BUCKET_ORDER = ["Current", "1-30", "31-60", "61-90", "91-120", "120+"];
+const BUCKET_HEX = { "Current": "#0aac23", "1-30": "#8ab000", "31-60": "#f2a600",
+  "61-90": "#f18a59", "91-120": "#ec4647", "120+": "#9d1f20" };
+function bucketColor(label) {
+  const s = String(label).trim();
+  if (BUCKET_HEX[s]) return BUCKET_HEX[s];
+  const l = s.toLowerCase();
+  if (l.startsWith("current") || l.includes("future") || !l) return BUCKET_HEX.Current;
+  if (l.includes("past")) return "#f18a59";
+  return "#7a8699";
+}
+function orderBuckets(labels) {
+  const idx = (x) => { const i = BUCKET_ORDER.indexOf(String(x).trim()); return i < 0 ? 90 : i; };
+  return (labels || []).slice().sort((a, b) => idx(a) - idx(b));
+}
+const GRID = (g, y) => `<line x1="${g.padL}" y1="${y}" x2="${g.w - g.padR}" y2="${y}" stroke="var(--grid)"/>`;
 
-function hbars(rows, { value = "open", label = "name", fmt = money, max = null, color = null, top = 12 } = {}) {
+function hbars(rows, { value = "open", label = "name", fmt = money, max = null, color = C_AR, top = 12 } = {}) {
   const data = rows.slice(0, top);
   if (!data.length) return `<p class="muted">No data.</p>`;
   const hi = max != null ? max : Math.max(1, ...data.map((r) => Math.abs(r[value] || 0)));
-  const rowH = 30, w = 760, labelW = 150, barW = w - labelW - 92;
+  const rowH = 30, w = 760, labelW = 156, gap = 94, barW = w - labelW - gap;
   const h = data.length * rowH + 6;
   let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
   data.forEach((r, i) => {
     const y = i * rowH + 4, v = r[value] || 0, bw = Math.max(2, (Math.abs(v) / hi) * barW);
-    const c = color || PALETTE[i % PALETTE.length];
-    svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r[label]).slice(0, 22))}</text>`;
-    svg += `<rect class="hb" x="${labelW}" y="${y + 8}" width="${bw}" height="13" rx="3" fill="${c}"><title>${esc(r[label])}: ${esc(fmt(v))}</title></rect>`;
-    svg += `<text class="lbl" x="${labelW + bw + 8}" y="${y + 19}">${esc(fmt(v, { compact: true }))}</text>`;
+    svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r[label]).slice(0, 24))}</text>`;
+    svg += `<rect x="${labelW}" y="${y + 7}" width="${barW}" height="14" rx="4" fill="var(--grid)"/>`;
+    svg += `<rect class="hb" x="${labelW}" y="${y + 7}" width="${bw}" height="14" rx="4" fill="${color}"><title>${esc(r[label])}: ${esc(fmt(v))}</title></rect>`;
+    svg += `<text class="lbl" x="${labelW + barW + 8}" y="${y + 19}">${esc(fmt(v, { compact: true }))}</text>`;
   });
   return `<div class="hchart">${svg}</svg></div>`;
 }
 
-function lineChart(points, series) {
+function lineChart(points, series, { h = 230 } = {}) {
   if (!points.length) return `<p class="muted">No history yet.</p>`;
-  const w = 760, h = 230, padL = 56, padR = 16, padT = 14, padB = 28;
-  const xs = points.map((_, i) => padL + (i / Math.max(1, points.length - 1)) * (w - padL - padR));
+  const g = { w: 760, padL: 56, padR: 16 }, padT = 14, padB = 28;
+  const xs = points.map((_, i) => g.padL + (i / Math.max(1, points.length - 1)) * (g.w - g.padL - g.padR));
   const allVals = series.flatMap((s) => points.map((p) => p[s.key] || 0));
   const hi = Math.max(1, ...allVals), lo = Math.min(0, ...allVals);
   const y = (v) => padT + (1 - (v - lo) / (hi - lo || 1)) * (h - padT - padB);
-  let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
-  for (let g = 0; g <= 3; g++) {
-    const gy = padT + (g / 3) * (h - padT - padB), gv = hi - (g / 3) * (hi - lo);
-    svg += `<line x1="${padL}" y1="${gy}" x2="${w - padR}" y2="${gy}" stroke="var(--grid)" stroke-width="1"/>`;
-    svg += `<text class="bl" x="0" y="${gy + 4}">${esc(money(gv, { compact: true }))}</text>`;
+  let svg = `<svg viewBox="0 0 ${g.w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
+  for (let k = 0; k <= 3; k++) {
+    const gy = padT + (k / 3) * (h - padT - padB), gv = hi - (k / 3) * (hi - lo);
+    svg += GRID(g, gy) + `<text class="bl" x="0" y="${gy + 4}">${esc(money(gv, { compact: true }))}</text>`;
   }
   series.forEach((s, si) => {
-    const c = s.color || PALETTE[si];
+    const c = s.color || SERIES[si % SERIES.length];
     const d = points.map((p, i) => `${i ? "L" : "M"}${xs[i].toFixed(1)},${y(p[s.key] || 0).toFixed(1)}`).join(" ");
-    svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+    svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
     points.forEach((p, i) => {
-      svg += `<circle cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="3" fill="${c}"><title>${esc(p.date)}: ${esc(money(p[s.key] || 0))}</title></circle>`;
+      svg += `<circle cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="${s.dash ? 2 : 3}" fill="${c}"><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key] || 0))}</title></circle>`;
     });
   });
   points.forEach((p, i) => {
@@ -99,23 +121,22 @@ function lineChart(points, series) {
       svg += `<text class="bl" x="${xs[i]}" y="${h - 8}" text-anchor="middle">${esc((p.date || "").slice(5))}</text>`;
   });
   svg += `</svg>`;
-  const legend = series.map((s, si) => `<span class="lg"><i style="background:${s.color || PALETTE[si]}"></i>${esc(s.label)}</span>`).join("");
+  const legend = series.map((s, si) => `<span class="lg"><i style="background:${s.color || SERIES[si % SERIES.length]}"></i>${esc(s.label)}</span>`).join("");
   return `<div class="hchart">${svg}</div><div class="chart-legend">${legend}</div>`;
 }
 
-function dailyBars(points, key, { color = PALETTE[1], fmt = money } = {}) {
+function dailyBars(points, key, { color = C_COLLECT, fmt = money, h = 150 } = {}) {
   if (!points.length) return "";
-  const w = 760, h = 150, padL = 56, padR = 16, padT = 10, padB = 26;
+  const g = { w: 760, padL: 56, padR: 16 }, padT = 10, padB = 26;
   const hi = Math.max(1, ...points.map((p) => p[key] || 0));
-  const bw = (w - padL - padR) / points.length * 0.64;
-  let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
-  for (let g = 0; g <= 2; g++) {
-    const gy = padT + (g / 2) * (h - padT - padB), gv = hi - (g / 2) * hi;
-    svg += `<line x1="${padL}" y1="${gy}" x2="${w - padR}" y2="${gy}" stroke="var(--grid)"/>`;
-    svg += `<text class="bl" x="0" y="${gy + 4}">${esc(money(gv, { compact: true }))}</text>`;
+  const bw = (g.w - g.padL - g.padR) / points.length * 0.62;
+  let svg = `<svg viewBox="0 0 ${g.w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
+  for (let k = 0; k <= 2; k++) {
+    const gy = padT + (k / 2) * (h - padT - padB), gv = hi - (k / 2) * hi;
+    svg += GRID(g, gy) + `<text class="bl" x="0" y="${gy + 4}">${esc(money(gv, { compact: true }))}</text>`;
   }
   points.forEach((p, i) => {
-    const x = padL + (i + 0.5) / points.length * (w - padL - padR);
+    const x = g.padL + (i + 0.5) / points.length * (g.w - g.padL - g.padR);
     const bh = ((p[key] || 0) / hi) * (h - padT - padB);
     svg += `<rect class="hb" x="${(x - bw / 2).toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, bh).toFixed(1)}" rx="2" fill="${color}"><title>${esc(p.date)}: ${esc(fmt(p[key] || 0))}</title></rect>`;
     if (i % Math.ceil(points.length / 7) === 0 || i === points.length - 1)
@@ -124,14 +145,68 @@ function dailyBars(points, key, { color = PALETTE[1], fmt = money } = {}) {
   return `<div class="hchart">${svg}</svg></div>`;
 }
 
-function agingBar(aging) {
-  const total = aging.reduce((a, b) => a + Math.abs(b.amount), 0) || 1;
-  const cols = ["#38a169", "#9eb43f", "#d9b02b", "#d98c2b", "#c2556a", "#a23b52"];
-  const bar = aging.map((a, i) =>
-    `<span style="flex:${Math.abs(a.amount)} 0 0;background:${cols[Math.min(i, cols.length - 1)]}" title="${esc(a.label)}: ${esc(money(a.amount))}"></span>`).join("");
-  const legend = aging.map((a, i) =>
-    `<span class="lg"><i style="background:${cols[Math.min(i, cols.length - 1)]}"></i>${esc(a.label)} · ${esc(money(a.amount, { compact: true }))} (${((Math.abs(a.amount) / total) * 100).toFixed(0)}%)</span>`).join("");
+/* daily collections stacked by aging bucket — the "what did they collect, from which bucket, by day" chart */
+function stackedDaily(points, buckets, { key = "by_bucket", fmt = money, h = 220 } = {}) {
+  if (!points.length) return `<p class="muted">No history yet.</p>`;
+  const bks = orderBuckets(buckets && buckets.length ? buckets : BUCKET_ORDER);
+  const g = { w: 760, padL: 56, padR: 16 }, padT = 14, padB = 28, plot = h - padT - padB;
+  const totals = points.map((p) => bks.reduce((a, b) => a + ((p[key] || {})[b] || 0), 0));
+  const hi = Math.max(1, ...totals);
+  const n = points.length, bw = (g.w - g.padL - g.padR) / n * 0.6;
+  let svg = `<svg viewBox="0 0 ${g.w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
+  for (let k = 0; k <= 3; k++) {
+    const gy = padT + (k / 3) * plot, gv = hi - (k / 3) * hi;
+    svg += GRID(g, gy) + `<text class="bl" x="0" y="${gy + 4}">${esc(money(gv, { compact: true }))}</text>`;
+  }
+  points.forEach((p, i) => {
+    const cx = g.padL + (i + 0.5) / n * (g.w - g.padL - g.padR), x = cx - bw / 2, bb = p[key] || {};
+    let accH = 0;
+    bks.forEach((b) => {
+      const v = bb[b] || 0; if (v <= 0) return;
+      const segH = (v / hi) * plot, yTop = (h - padB) - accH - segH;
+      svg += `<rect class="hb" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${segH.toFixed(1)}" fill="${bucketColor(b)}" stroke="var(--surface)" stroke-width="0.75"><title>${esc(p.date)} · ${esc(b)}: ${esc(fmt(v))}</title></rect>`;
+      accH += segH;
+    });
+    if (i % Math.ceil(n / 7) === 0 || i === n - 1)
+      svg += `<text class="bl" x="${cx}" y="${h - 8}" text-anchor="middle">${esc((p.date || "").slice(5))}</text>`;
+  });
+  svg += `</svg>`;
+  const legend = bks.map((b) => `<span class="lg"><i style="background:${bucketColor(b)}"></i>${esc(b)}</span>`).join("");
+  return `<div class="hchart">${svg}</div><div class="chart-legend">${legend}</div>`;
+}
+
+/* one horizontal stacked bar split into labelled segments (aging, collected-by-bucket) */
+function splitBar(items, { colorFn = bucketColor, fmt = money } = {}) {
+  const list = (items || []).filter((a) => Math.abs(a.amount) > 0);
+  if (!list.length) return `<p class="muted">Nothing to show.</p>`;
+  const total = list.reduce((a, b) => a + Math.abs(b.amount), 0) || 1;
+  const bar = list.map((a) =>
+    `<span style="flex:${Math.abs(a.amount)} 0 0;background:${colorFn(a.label)}" title="${esc(a.label)}: ${esc(fmt(a.amount))}"></span>`).join("");
+  const legend = list.map((a) =>
+    `<span class="lg"><i style="background:${colorFn(a.label)}"></i>${esc(a.label)} · ${esc(fmt(a.amount, { compact: true }))} (${((Math.abs(a.amount) / total) * 100).toFixed(0)}%)</span>`).join("");
   return `<div class="aging-bar">${bar}</div><div class="chart-legend" style="margin-top:10px">${legend}</div>`;
+}
+const agingBar = (aging) => splitBar(orderBuckets((aging || []).map((a) => a.label)).map((lbl) => (aging.find((a) => a.label === lbl))));
+
+/* attainment ring (collected ÷ baseline target) */
+function ring(p, { size = 104, label = "", sub = "" } = {}) {
+  const r = (size - 16) / 2, c = 2 * Math.PI * r, v = Math.max(0, p || 0);
+  const col = v >= 1 ? "var(--good)" : v >= 0.7 ? "#e08a00" : "var(--bad)";
+  const dash = Math.min(1, v) * c;
+  return `<div class="ring"><svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">
+    <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="var(--grid)" stroke-width="10"/>
+    <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round"
+      stroke-dasharray="${dash.toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${size / 2} ${size / 2})"/>
+    <text x="50%" y="50%" text-anchor="middle" dy="0.34em" class="ring-val">${(v * 100).toFixed(0)}%</text></svg>
+    ${label ? `<b>${esc(label)}</b>` : ""}${sub ? `<span>${esc(sub)}</span>` : ""}</div>`;
+}
+
+/* thin progress bar for a single attainment value (used in the leaderboard) */
+function attBar(p) {
+  const v = Math.max(0, p || 0), w = Math.min(100, v * 100);
+  const col = v >= 1 ? "var(--good)" : v >= 0.7 ? "#e08a00" : "var(--bad)";
+  return `<span class="att"><span class="att-fill" style="width:${w.toFixed(0)}%;background:${col}"></span>
+    <span class="att-txt">${(v * 100).toFixed(0)}%</span></span>`;
 }
 
 /* ------------------------------------------------------------------ KPIs */
@@ -217,8 +292,8 @@ async function renderHome() {
 
 /* ------------------------------------------------------------------ report shell */
 const TABS = [
-  ["overview", "Overview"], ["breakdown", "Breakdown"], ["customers", "Customers"],
-  ["analysts", "Analyst mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
+  ["overview", "Overview"], ["analysts", "Analysts"], ["breakdown", "Breakdown"], ["customers", "Customers"],
+  ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
 
 function renderReport() {
@@ -230,7 +305,7 @@ function renderReport() {
   const tabs = $("#tabs");
   tabs.innerHTML = TABS.map(([k, lbl]) =>
     `<button role="tab" data-tab="${k}" aria-selected="${k === state.tab}">${esc(lbl)}</button>`).join("") + `<span class="tab-ink"></span>`;
-  $$("#tabs button").forEach((b) => b.onclick = () => { state.tab = b.dataset.tab; renderReport(); });
+  $$("#tabs button").forEach((b) => b.onclick = () => { if (b.dataset.tab !== "analysts") state.analyst = null; state.tab = b.dataset.tab; renderReport(); });
   moveInk();
   renderFilterbar();
   renderPanel();
@@ -281,9 +356,30 @@ function dimLabel(key) {
 
 /* ------------------------------------------------------------------ panels */
 function renderPanel() {
-  const fn = { overview: panelOverview, breakdown: panelBreakdown, customers: panelCustomers,
-    analysts: panelAnalysts, setup: panelSetup, uploads: panelUploads }[state.tab];
+  const fn = { overview: panelOverview, analysts: panelAnalysts, breakdown: panelBreakdown,
+    customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
+}
+
+function overviewInsights(r) {
+  const t = r.team, tp = r.trend.points, prev = tp.length > 1 ? tp[tp.length - 2] : null;
+  const out = [];
+  if (t.target > 0) {
+    const a = t.attainment || 0, good = a >= 1;
+    out.push({ kind: good ? "good" : a >= 0.7 ? "warn" : "bad",
+      text: `Collected ${money(t.collected, { compact: true })} today — ${pct(a)} of the ${money(t.target, { compact: true })} team baseline.` });
+  }
+  if (t.open) out.push({ kind: t.pastdue_pct > 0.2 ? "bad" : "", text: `Past due is ${pct(t.pastdue_pct)} of the ${money(t.open, { compact: true })} book (${money(t.past_due, { compact: true })}).` });
+  if (prev) {
+    const d = t.open - prev.open;
+    out.push({ kind: d <= 0 ? "good" : "", text: `Book ${d <= 0 ? "down" : "up"} ${money(Math.abs(d), { compact: true })} vs ${esc(r.comparatives.prior_label || r.comparatives.prior)}.` });
+  }
+  const top = r.rows.slice().filter((x) => x.collected > 0).sort((a, b) => b.collected - a.collected)[0];
+  if (top) out.push({ kind: "", text: `Top collector today: ${esc(top.name)} (${money(top.collected, { compact: true })}).` });
+  const lead = r.rows.slice().filter((x) => x.attainment != null && x.target > 0).sort((a, b) => (b.attainment || 0) - (a.attainment || 0))[0];
+  if (lead) out.push({ kind: "", text: `Baseline leader: ${esc(lead.name)} at ${pct(lead.attainment)}.` });
+  if (t.deductions_resolved) out.push({ kind: "", text: `Deductions resolved today: ${money(t.deductions_resolved, { compact: true })} (${money(t.deductions, { compact: true })} still open).` });
+  return out;
 }
 
 function panelOverview() {
@@ -291,33 +387,49 @@ function panelOverview() {
   const tp = r.trend.points, prev = tp.length > 1 ? tp[tp.length - 2] : null;
   const panel = $("#panel");
   const notes = (r.notes || []).map((n) => `<div class="chip warn">${esc(n)}</div>`).join("");
+  const ins = overviewInsights(r).map((i) => `<li class="ins ${i.kind}">${esc(i.text)}</li>`).join("");
+  const cbb = (r.collected_by_bucket || []).map((b) => ({ label: b.label, amount: b.amount }));
   panel.innerHTML = `
     ${notes ? `<div class="chips">${notes}</div>` : ""}
+    ${ins ? `<ul class="insights">${ins}</ul>` : ""}
     <div class="kpis">
       ${kpi("Total AR", money(t.open), `${delta(t.open, prev ? prev.open : null)}${r.comparatives.prior ? `<span class="delta-ctx">vs ${esc(r.comparatives.prior)}</span>` : ""}`)}
       ${kpi("Current", money(t.current))}
       ${kpi("Past due", money(t.past_due), `<span class="delta ${t.pastdue_pct > 0.2 ? "bad" : "good"}">${pct(t.pastdue_pct)}</span>`)}
-      ${kpi("Collected (day)", money(t.collected))}
-      ${kpi("Collected past due", money(t.collected_pastdue))}
-      ${kpi("Deductions open", money(t.deductions))}
-      ${kpi("Deductions resolved", money(t.deductions_resolved))}
+      ${kpi("Collected (day)", money(t.collected), `<span class="delta-ctx">${money(t.collected_pastdue, { compact: true })} past due</span>`)}
+      ${kpi("Baseline target", money(t.target), t.attainment != null ? `<span class="delta ${t.attainment >= 1 ? "good" : "bad"}">${pct(t.attainment)} attained</span>` : "")}
+      ${kpi("Deductions open", money(t.deductions), `<span class="delta-ctx">${money(t.deductions_resolved, { compact: true })} resolved today</span>`)}
       ${kpi("Customers", num(t.customers), `<span class="delta-ctx">${num(t.accounts)} open items</span>`)}
+      ${kpi("Analysts", num(t.groups), `<span class="delta-ctx">in this book</span>`)}
     </div>
+
+    <div class="sect-label">Trend over the last ${tp.length} days</div>
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>AR &amp; past due by day</h3></div>
-        ${lineChart(tp, [{ key: "open", label: "Total AR", color: PALETTE[0] }, { key: "past_due", label: "Past due", color: PALETTE[5] }])}</div>
-      <div class="card"><div class="card-head"><h3>Collected by day</h3></div>${dailyBars(tp, "collected")}</div>
+        ${lineChart(tp, [{ key: "open", label: "Total AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }])}</div>
+      <div class="card"><div class="card-head"><h3>Collected vs baseline by day</h3></div>
+        ${lineChart(tp, [{ key: "collected", label: "Collected", color: C_COLLECT }, { key: "target", label: "Baseline target", color: C_TARGET, dash: true }])}</div>
+    </div>
+    <div class="card"><div class="card-head"><h3>Daily collections by aging bucket</h3>
+      <span class="muted">where the cash came from, each day</span></div>
+      ${stackedDaily(tp, r.buckets)}</div>
+
+    <div class="sect-label">As of ${esc(r.period_label || r.as_of)}</div>
+    <div class="grid-2">
+      <div class="card"><div class="card-head"><h3>Open AR by aging bucket</h3></div>${agingBar(r.aging)}</div>
+      <div class="card"><div class="card-head"><h3>Today's collections by bucket</h3></div>
+        ${cbb.length ? splitBar(cbb) : `<p class="muted">No collections recorded for this day.</p>`}</div>
     </div>
     <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>AR by region</h3></div><div id="ov-region"></div></div>
-      <div class="card"><div class="card-head"><h3>Aging</h3></div>${agingBar(r.aging)}</div>
+      <div class="card"><div class="card-head"><h3>AR by region</h3><a class="link-btn" data-dim="region">Breakdown ›</a></div><div id="ov-region"><p class="muted">Loading…</p></div></div>
+      <div class="card"><div class="card-head"><h3>AR by business unit</h3><a class="link-btn" data-dim="bu">Breakdown ›</a></div><div id="ov-bu"><p class="muted">Loading…</p></div></div>
     </div>
     <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>Top analysts by AR</h3><a class="link-btn" data-dim="credit_analyst">See all ›</a></div>${hbars(r.rows, { top: 7 })}</div>
-      <div class="card"><div class="card-head"><h3>Top 5 customers by AR</h3><a class="link-btn" data-tab="customers">See all ›</a></div>${hbars(r.customers, { top: 5 })}</div>
+      <div class="card"><div class="card-head"><h3>Top analysts by collectible AR</h3><a class="link-btn" data-tab="analysts">Contest ›</a></div>${hbars(r.rows, { top: 8 })}</div>
+      <div class="card"><div class="card-head"><h3>Top customers by AR</h3><a class="link-btn" data-tab="customers">See all ›</a></div>${hbars(r.customers, { top: 8 })}</div>
     </div>`;
-  // region mini-chart needs its own query (independent dimension)
   fetchDim("region").then((rows) => { const el = $("#ov-region"); if (el) el.innerHTML = hbars(rows, { top: 6 }); });
+  fetchDim("bu").then((rows) => { const el = $("#ov-bu"); if (el) el.innerHTML = hbars(rows, { top: 6, color: C_COLLECT }); });
   $$("[data-dim]", panel).forEach((a) => a.onclick = () => { state.dimension = a.dataset.dim; state.tab = "breakdown"; renderReport(); });
   $$("[data-tab]", panel).forEach((a) => a.onclick = () => { state.tab = a.dataset.tab; renderReport(); });
 }
@@ -394,8 +506,169 @@ function panelCustomers() {
       <div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
 }
 
-/* ------------------------------------------------------------------ analyst mapping */
+/* ------------------------------------------------------------------ analysts (contest + baseline + drill-down) */
+async function fetchReport(dim) {
+  const params = new URLSearchParams({ dimension: dim });
+  if (state.asOf) params.set("as_of", state.asOf);
+  if (state.filters.length) params.set("filters", JSON.stringify(state.filters));
+  return getJSON(`/api/workspaces/${state.ws.id}/report?${params}`);
+}
+function curBaseline() {
+  return Object.assign({ basis: "open", pct: 0.1, overrides: {} },
+    (state.report && state.report.baseline) || state.meta.default_baseline || {});
+}
+async function saveBaseline(patch) {
+  const base = Object.assign({}, curBaseline(), patch);
+  base.overrides = patch.overrides != null ? patch.overrides : (curBaseline().overrides || {});
+  try {
+    await sendJSON(`/api/workspaces/${state.ws.id}`, "PATCH", { settings: { baseline: base } });
+    await loadReport();
+    renderPanel();
+    toast("Baseline updated", "good");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+const ANALYST_DIMS = ["credit_analyst", "dispute_analyst", "analyst", "team", "leader"];
+const byAttainment = (a, b) => (b.attainment == null) - (a.attainment == null)
+  || (b.attainment || 0) - (a.attainment || 0) || b.collected - a.collected;
+
+function baselineControls(base, dimLbl) {
+  const basisOpts = (state.meta.baseline_bases || [{ key: "open", label: "Total AR" }, { key: "past_due", label: "Past due" }])
+    .map((b) => `<button class="seg-b" data-basis="${b.key}" aria-pressed="${base.basis === b.key}">${esc(b.label)}</button>`).join("");
+  return `<div class="card baseline-card"><div class="card-head">
+      <div><h3>Performance baseline</h3><p class="sub">Each ${esc(dimLbl.toLowerCase())}'s daily target is a share of their portfolio, so performance is judged against book size — not absolute cash. Click anyone to set a custom target.</p></div></div>
+    <div class="baseline-row">
+      <label class="field inline"><span>Target = % of</span><span class="seg">${basisOpts}</span></label>
+      <label class="field inline"><span>Rate</span><input type="number" id="bl-pct" min="0" max="100" step="0.5" value="${(base.pct * 100).toFixed(1)}"><span>%</span></label>
+      <span class="muted bl-eg" id="bl-eg"></span>
+    </div></div>`;
+}
+function wireBaseline(panel, dimLbl) {
+  $$("[data-basis]", panel).forEach((b) => b.onclick = () => saveBaseline({ basis: b.dataset.basis }));
+  const pctIn = $("#bl-pct", panel);
+  if (pctIn) pctIn.onchange = () => { const v = Math.max(0, parseFloat(pctIn.value) || 0) / 100; saveBaseline({ pct: v }); };
+}
+
 async function panelAnalysts() {
+  if (state.analyst) return analystDetail(state.analyst);
+  const panel = $("#panel");
+  panel.innerHTML = `<p class="muted">Loading analysts…</p>`;
+  const rep = await fetchReport(state.analystDim);
+  const base = rep.baseline || curBaseline();
+  const dimLbl = rep.dim_label || dimLabel(state.analystDim);
+  const rows = rep.rows.slice().sort(byAttainment);
+  const dimChips = ANALYST_DIMS.filter((k) => (state.meta.dimensions || []).some((d) => d.key === k))
+    .map((k) => `<button class="pill${k === state.analystDim ? " on" : ""}" data-adim="${k}">${esc(dimLabel(k))}</button>`).join("");
+
+  const medals = ["🥇", "🥈", "🥉"];
+  const podium = rows.slice(0, 3).map((r, i) => `<button class="podium p${i}" data-open="${esc(r.name)}">
+      <div class="medal">${medals[i]}</div><div class="pname">${esc(r.name)}</div>
+      <div class="pamt">${r.attainment == null ? "—" : pct(r.attainment)}</div>
+      <div class="muted">${money(r.collected, { compact: true })} vs ${money(r.target, { compact: true })} target</div>
+      <div class="muted">${money(r.open, { compact: true })} book</div></button>`).join("");
+
+  const head = `<th class="l">#</th><th class="l">${esc(dimLbl)}</th><th>Collectible AR</th><th>Past due</th>
+    <th>Baseline target</th><th>Collected (day)</th><th class="l">Attainment</th><th>Resolved</th>`;
+  const body = rows.map((r, i) => `<tr data-open="${esc(r.name)}">
+    <td class="l">${i + 1}</td><td class="l strong">${esc(r.name)}${(base.overrides || {})[r.name] != null ? ` <span class="tag">custom</span>` : ""}</td>
+    <td>${money(r.open)}</td><td>${money(r.past_due)} <small class="muted">${r.pastdue_pct == null ? "" : pct(r.pastdue_pct)}</small></td>
+    <td>${money(r.target)}</td><td class="strong">${money(r.collected)}</td>
+    <td class="l">${r.attainment == null ? "—" : attBar(r.attainment)}</td><td>${money(r.deductions_resolved)}</td></tr>`).join("");
+
+  panel.innerHTML = `
+    <div class="an-top">
+      <div class="pill-row">${dimChips}</div>
+    </div>
+    ${baselineControls(base, dimLbl)}
+    <div class="sect-label">Collections contest · ${esc(rep.period_label || rep.as_of)}</div>
+    <div class="podium-row">${podium}</div>
+    <div class="grid-2">
+      <div class="card"><div class="card-head"><h3>Collected vs baseline target</h3></div>
+        ${hbars(rows, { value: "collected", max: Math.max(1, ...rows.map((r) => Math.max(r.collected, r.target))), color: C_COLLECT, top: 12 })}</div>
+      <div class="card"><div class="card-head"><h3>Collectible AR (portfolio size)</h3></div>${hbars(rows, { value: "open", top: 12 })}</div>
+    </div>
+    <div class="card"><div class="card-head"><div><h3>Leaderboard</h3><p class="sub">Ranked by attainment. Click anyone for their daily collections, aging and customers.</p></div></div>
+      <div class="table-wrap"><table class="data-table rowlink"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+
+  wireBaseline(panel, dimLbl);
+  $$("[data-adim]", panel).forEach((b) => b.onclick = () => { state.analystDim = b.dataset.adim; panelAnalysts(); });
+  $$("[data-open]", panel).forEach((el) => el.onclick = () => { state.analyst = el.dataset.open; analystDetail(state.analyst); });
+  const eg = $("#bl-eg", panel);
+  if (eg && rows[0]) { const basisV = base.basis === "past_due" ? rows[0].past_due : rows[0].open;
+    eg.textContent = `e.g. ${rows[0].name}: ${pct(base.pct)} × ${money(basisV, { compact: true })} = ${money(rows[0].target, { compact: true })}/day`; }
+}
+
+async function analystDetail(name) {
+  const panel = $("#panel");
+  panel.innerHTML = `<p class="muted">Loading ${esc(name)}…</p>`;
+  const params = new URLSearchParams({ name, dimension: state.analystDim });
+  if (state.asOf) params.set("as_of", state.asOf);
+  let d;
+  try { d = await getJSON(`/api/workspaces/${state.ws.id}/analyst?${params}`); }
+  catch (e) { toast(e.message, "err"); state.analyst = null; return panelAnalysts(); }
+  const s = d.summary, base = d.baseline || curBaseline();
+  const ov = (base.overrides || {})[name];
+  const custHead = `<th class="l">Customer</th><th>Open AR</th><th>Past due</th><th>Past due %</th><th>Collected</th><th>Deductions</th><th>Open items</th>`;
+  const custBody = d.customers.map((c) => `<tr><td class="l">${esc(c.name)}</td><td>${money(c.open)}</td><td>${money(c.past_due)}</td>
+    <td>${c.pastdue_pct == null ? "—" : pct(c.pastdue_pct)}</td><td>${money(c.collected)}</td><td>${money(c.deductions)}</td><td>${num(c.accounts)}</td></tr>`).join("");
+  const dailyHead = `<th class="l">Date</th><th>Collected</th><th>Target</th><th class="l">Attainment</th><th>Open AR</th><th>Past due</th>`;
+  const dailyBody = d.daily.slice().reverse().map((p) => `<tr><td class="l">${esc((d.period_labels && d.period_labels[p.date]) || p.date)}</td>
+    <td>${money(p.collected)}</td><td>${money(p.target)}</td><td class="l">${p.attainment == null ? "—" : attBar(p.attainment)}</td>
+    <td>${money(p.open)}</td><td>${money(p.past_due)}</td></tr>`).join("");
+
+  panel.innerHTML = `
+    <div class="an-head">
+      <button class="btn btn-sm" id="an-back">‹ All analysts</button>
+      <div class="an-name"><h2>${esc(name)}</h2><span class="muted">${esc(d.dim_label)} · as of ${esc((d.period_labels && d.period_labels[d.as_of]) || d.as_of)}</span></div>
+    </div>
+    <div class="an-hero">
+      <div class="card hero-ring">${ring(s.attainment || 0, { label: "Attainment", sub: "collected ÷ target" })}</div>
+      <div class="kpis an-kpis">
+        ${kpi("Collectible AR", money(s.open), `<span class="delta-ctx">${num(s.customers)} customers · ${num(s.accounts)} items</span>`)}
+        ${kpi("Past due", money(s.past_due), `<span class="delta ${s.pastdue_pct > 0.2 ? "bad" : "good"}">${pct(s.pastdue_pct)}</span>`)}
+        ${kpi("Collected (day)", money(s.collected), `<span class="delta-ctx">${money(s.collected_pastdue, { compact: true })} past due</span>`)}
+        ${kpi("Baseline target", money(s.target), `<span class="delta-ctx">${ov != null ? "custom" : pct(base.pct) + " of " + (base.basis === "past_due" ? "past due" : "AR")}</span>`)}
+        ${kpi("Deductions open", money(s.deductions), `<span class="delta-ctx">${money(s.deductions_resolved, { compact: true })} resolved</span>`)}
+        ${kpi("Credit memos", money(s.credits))}
+      </div>
+    </div>
+    <div class="card target-card"><div class="card-head"><div><h3>Custom target</h3><p class="sub">Override the baseline for ${esc(name)} with a fixed daily collection target.</p></div></div>
+      <div class="baseline-row">
+        <label class="field inline"><span>Daily target</span><input type="number" id="ov-val" min="0" step="1000" placeholder="${Math.round(s.target)}" value="${ov != null ? Math.round(ov) : ""}"></label>
+        <button class="btn btn-sm btn-primary" id="ov-save">Set target</button>
+        ${ov != null ? `<button class="btn btn-sm" id="ov-clear">Reset to baseline</button>` : ""}
+      </div></div>
+
+    <div class="card"><div class="card-head"><h3>Daily collections by aging bucket</h3>
+      <span class="muted">which bucket the cash came from, each day</span></div>
+      ${stackedDaily(d.daily, d.buckets)}</div>
+    <div class="grid-2">
+      <div class="card"><div class="card-head"><h3>Collected vs baseline by day</h3></div>
+        ${lineChart(d.daily, [{ key: "collected", label: "Collected", color: C_COLLECT }, { key: "target", label: "Target", color: C_TARGET, dash: true }])}</div>
+      <div class="card"><div class="card-head"><h3>Open AR &amp; past due by day</h3></div>
+        ${lineChart(d.daily, [{ key: "open", label: "Open AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }])}</div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-head"><h3>Current book by aging bucket</h3></div>${agingBar(d.aging)}</div>
+      <div class="card"><div class="card-head"><h3>Customers</h3><span class="muted">${d.customers.length} shown</span></div>
+        <div class="table-wrap short"><table class="data-table"><thead><tr>${custHead}</tr></thead><tbody>${custBody}</tbody></table></div></div>
+    </div>
+    <div class="card"><div class="card-head"><h3>Day-by-day detail</h3></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr>${dailyHead}</tr></thead><tbody>${dailyBody}</tbody></table></div></div>`;
+
+  $("#an-back", panel).onclick = () => { state.analyst = null; panelAnalysts(); };
+  $("#ov-save", panel).onclick = () => {
+    const v = parseFloat($("#ov-val", panel).value);
+    const overrides = Object.assign({}, base.overrides || {});
+    if (isNaN(v)) { delete overrides[name]; } else overrides[name] = v;
+    saveBaseline({ overrides });
+  };
+  const clr = $("#ov-clear", panel);
+  if (clr) clr.onclick = () => { const overrides = Object.assign({}, base.overrides || {}); delete overrides[name]; saveBaseline({ overrides }); };
+}
+
+/* ------------------------------------------------------------------ analyst mapping */
+async function panelMapping() {
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading mapping…</p>`;
   const data = await getJSON(`/api/workspaces/${state.ws.id}/analysts`);
@@ -420,7 +693,7 @@ async function panelAnalysts() {
   $("#amap-file", panel).onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try { const res = await upload(`/api/workspaces/${state.ws.id}/analysts/upload`, f);
-      toast(`Mapping updated: ${res.count} customers`, "good"); panelAnalysts(); loadReport();
+      toast(`Mapping updated: ${res.count} customers`, "good"); panelMapping(); loadReport();
     } catch (err) { toast(err.message, "err"); }
   };
   $("#amap-save", panel).onclick = async () => {
@@ -449,22 +722,40 @@ function renderSetup(data) {
   const cols = data.columns;
   const colOpts = (sel) => `<option value="">— none —</option>` +
     cols.map((c) => `<option value="${esc(c)}"${c === sel ? " selected" : ""}>${esc(c)}</option>`).join("");
-  const roleRows = data.roles.map((role) => `<label class="bind-row"><span>${esc(role.label)}${role.req ? " *" : ""}
-    ${role.hint ? `<small class="muted">${esc(role.hint)}</small>` : ""}</span>
+  const mapped = data.roles.filter((role) => setupMapping[role.key]).length;
+  const roleRows = data.roles.map((role) => `<label class="bind-cell${setupMapping[role.key] ? " set" : role.req ? " req" : ""}">
+    <span class="bind-name">${esc(role.label)}${role.req ? " *" : ""}${role.hint ? `<small>${esc(role.hint)}</small>` : ""}</span>
     <select data-role="${role.key}">${colOpts(setupMapping[role.key])}</select></label>`).join("");
+  const dtypeOpts = state.meta.types.map((t) =>
+    `<option value="${t.type}"${t.type === (setupMapping.default_type || "invoice") ? " selected" : ""}>${esc(t.label)}</option>`).join("");
   panel.innerHTML = `
-    <div class="grid-2e">
-      <div class="card"><div class="card-head"><h3>Column mapping</h3></div>
-        <p class="sub">Tell CloseLoop which column plays each role in your AR report.</p>
-        <div class="binds">${roleRows}</div></div>
-      <div class="card"><div class="card-head"><h3>Row classification rules</h3><button class="btn btn-sm" id="rule-add">+ Rule</button></div>
-        <p class="sub">First matching rule wins. Everything unmatched is <b>${esc(setupMapping.default_type || "invoice")}</b>. Only <b>invoices</b> count as collectible AR.</p>
-        <div id="rules"></div></div>
+    <div class="setup-intro">
+      <div><p class="eyebrow">Columns &amp; rules</p><h2 class="setup-h">How CloseLoop reads your report</h2>
+        <p class="muted setup-lede">Two steps: map the columns that carry each role, then set the rules that decide which rows are collectible invoices versus credits, deductions and payments. Only <b>invoices</b> count toward AR and collections.</p></div>
+      <button class="btn btn-primary" id="setup-save">Save &amp; apply</button>
     </div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>Preview</h3>
-      <button class="btn btn-primary btn-sm" id="setup-save">Save &amp; apply</button></div>
+
+    <div class="card">
+      <details class="setup-det"${mapped <= data.roles.filter((r) => r.req).length ? " open" : ""}>
+        <summary><h3>1 · Column mapping</h3><span class="det-note muted">${mapped} of ${data.roles.length} mapped — usually auto-detected</span></summary>
+        <div class="binds-grid">${roleRows}</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div><h3>2 · Row classification rules</h3>
+        <p class="sub">Checked top to bottom — the first rule a row matches wins. Anything unmatched becomes the fallback type below.</p></div>
+        <button class="btn btn-sm" id="rule-add">+ Add rule</button></div>
+      <div id="rules"></div>
+      <label class="field inline fallback"><span>Unmatched rows are</span>
+        <select id="default-type">${dtypeOpts}</select></label>
+    </div>
+
+    <div class="card"><div class="card-head"><div><h3>3 · Preview</h3>
+      <p class="sub">How today's rows classify with these settings.</p></div></div>
       <div id="setup-preview"></div></div>`;
   $$("[data-role]", panel).forEach((s) => s.onchange = () => { setupMapping[s.dataset.role] = s.value || undefined; });
+  $("#default-type", panel).onchange = (e) => { setupMapping.default_type = e.target.value; };
   $("#rule-add", panel).onclick = () => { (setupMapping.rules = setupMapping.rules || []).push({ label: "New rule", type: "deduction", match: "any", when: [{ column: cols[0], op: "in", value: "" }] }); renderRules(data); };
   $("#setup-save", panel).onclick = () => saveSetup();
   renderRules(data);
@@ -478,16 +769,18 @@ function renderRules(data) {
     const conds = (rule.when || []).map((c, ci) => `<div class="cond">
       <select data-ccol data-r="${ri}" data-c="${ci}" data-k="column">${cols.map((col) => `<option${col === c.column ? " selected" : ""}>${esc(col)}</option>`).join("")}</select>
       <select data-cop data-r="${ri}" data-c="${ci}" data-k="op">${ops.map((o) => `<option value="${o.op}"${o.op === c.op ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
-      <input data-cval data-r="${ri}" data-c="${ci}" data-k="value" value="${esc([].concat(c.value).join(", "))}" placeholder="DG, DA…">
-      <button class="icon-btn" data-cdel data-rmcond="${ri}.${ci}">✕</button></div>`).join("");
+      <input data-cval data-r="${ri}" data-c="${ci}" data-k="value" value="${esc([].concat(c.value).join(", "))}" placeholder="e.g. DG, DA">
+      <button class="icon-btn" data-cdel data-rmcond="${ri}.${ci}" title="Remove condition">✕</button></div>`).join("");
     return `<div class="rule">
-      <div class="rule-head">
-        <input class="rule-label" data-r="${ri}" data-k="label" value="${esc(rule.label || "")}">
-        <select data-r="${ri}" data-k="type">${types.map((t) => `<option value="${t.type}"${t.type === rule.type ? " selected" : ""}>${esc(t.label)}</option>`).join("")}</select>
-        <select data-r="${ri}" data-k="match"><option value="any"${rule.match === "any" ? " selected" : ""}>match any</option><option value="all"${rule.match === "all" ? " selected" : ""}>match all</option></select>
-        <button class="icon-btn" data-rdel data-rmrule="${ri}">🗑</button></div>
-      <div class="rule-conds">${conds}<button class="link-btn" data-addcond="${ri}">+ condition</button></div></div>`;
-  }).join("") || `<p class="muted">No rules — every row is treated as an invoice.</p>`;
+      <div class="rule-top"><span class="rule-n">${ri + 1}</span>
+        <input class="rule-label" data-r="${ri}" data-k="label" value="${esc(rule.label || "")}" placeholder="Rule name">
+        <span class="rule-then">→ classify as</span>
+        <select class="rule-type" data-r="${ri}" data-k="type">${types.map((t) => `<option value="${t.type}"${t.type === rule.type ? " selected" : ""}>${esc(t.label)}</option>`).join("")}</select>
+        <button class="icon-btn" data-rdel data-rmrule="${ri}" title="Delete rule">🗑</button></div>
+      <div class="rule-when"><span class="when-lead">when <select class="rule-match" data-r="${ri}" data-k="match"><option value="any"${rule.match === "any" ? " selected" : ""}>any</option><option value="all"${rule.match === "all" ? " selected" : ""}>all</option></select> of:</span>
+        <div class="rule-conds">${conds}</div>
+        <button class="link-btn" data-addcond="${ri}">+ condition</button></div></div>`;
+  }).join("") || `<p class="muted rule-empty">No rules yet — every row is treated as an invoice. Add a rule to carve out credits, deductions or payments.</p>`;
   $$("[data-k]", host).forEach((el) => el.onchange = el.oninput = () => {
     const ri = +el.dataset.r, k = el.dataset.k;
     if (el.dataset.c != null) {
@@ -529,7 +822,7 @@ async function panelUploads() {
     <div class="card"><div class="card-head"><div><h3>Daily uploads</h3><p class="sub">Each day's global AR report. Collections and deduction-resolution come from the change between consecutive days.</p></div>
       <label class="btn btn-primary btn-sm"><input type="file" id="up-file" accept=".csv,.tsv,.txt,.xlsx,.xls" hidden>Upload a day</label></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th class="l">Date</th><th class="l">File</th><th>Rows</th><th class="l">Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
-  $("#up-file", panel).onchange = (e) => { if (e.target.files[0]) doUpload(e.target.files[0]); };
+  $("#up-file", panel).onchange = (e) => { if (e.target.files[0]) promptUpload(e.target.files[0]); e.target.value = ""; };
   $$("[data-del]", panel).forEach((b) => b.onclick = async () => {
     if (!confirm("Delete this day's snapshot?")) return;
     await api(`/api/workspaces/${state.ws.id}/periods/${b.dataset.del}`, { method: "DELETE" });
@@ -538,15 +831,38 @@ async function panelUploads() {
 }
 
 /* ------------------------------------------------------------------ upload + export */
-async function doUpload(file) {
+const DATE_IN_NAME = /(\d{4})[-_]?(\d{2})[-_]?(\d{2})/;    // 2026-12-11, 2026_12_11, 20261211
+function dateFromName(name) {
+  const m = DATE_IN_NAME.exec(name || "");
+  if (!m) return "";
+  const iso = `${m[1]}-${m[2]}-${m[3]}`;
+  const d = new Date(iso + "T00:00:00");
+  return isNaN(d) ? "" : iso;
+}
+let pendingFile = null;
+function promptUpload(file) {
+  if (!file) return;
+  pendingFile = file;
+  const guess = dateFromName(file.name) || new Date().toISOString().slice(0, 10);
+  $("#up-file-line").innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7"/></svg> <b>${esc(file.name)}</b> <span class="muted">${(file.size / 1048576).toFixed(1)} MB</span>`;
+  const inp = $("#up-date");
+  inp.value = guess;
+  $("#up-date-hint").textContent = dateFromName(file.name)
+    ? "Date read from the file name — change it if the report is as of a different day."
+    : "No date in the file name — defaulting to today. Set the day this report is as of.";
+  $("#modal-upload").showModal();
+  setTimeout(() => inp.focus(), 30);
+}
+async function doUpload(file, period) {
   toast(`Uploading ${file.name}…`);
   try {
-    const res = await upload(`/api/workspaces/${state.ws.id}/upload`, file);
+    const res = await upload(`/api/workspaces/${state.ws.id}/upload`, file, period ? { period } : null);
     toast(`Loaded ${res.rows} rows for ${res.period}`, "good");
     await loadWorkspaces();
     state.ws = await getJSON(`/api/workspaces/${state.ws.id}`);
     state.asOf = res.period;
     loadReport();
+    if (state.tab === "uploads") panelUploads();
   } catch (e) { toast(e.message, "err"); }
 }
 function exportUrl(kind) {
@@ -568,6 +884,7 @@ async function route() {
       try { state.ws = await getJSON(`/api/workspaces/${wid}`); }
       catch (_) { location.hash = "#/home"; return; }
       state.asOf = null; state.filters = []; state.dimension = "credit_analyst"; state.tab = "overview"; state.topN = null;
+      state.analyst = null; state.analystDim = "credit_analyst";
     }
     renderSidebar();
     loadReport();
@@ -585,9 +902,12 @@ async function boot() {
   route();
 
   $("#btn-theme").onclick = () => {
-    const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "" : "dark";
-    if (cur) document.documentElement.setAttribute("data-theme", cur); else document.documentElement.removeAttribute("data-theme");
-    localStorage.setItem("cl-theme", cur);
+    const cur = document.documentElement.getAttribute("data-theme");
+    const systemDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const effective = cur || (systemDark ? "dark" : "light");
+    const next = effective === "dark" ? "light" : "dark";   // always explicit, so it overrides the OS
+    document.documentElement.setAttribute("data-theme", next);
+    localStorage.setItem("cl-theme", next);
   };
   const newws = () => $("#modal-new").showModal();
   $("#btn-new-ws").onclick = newws;
@@ -613,8 +933,17 @@ async function boot() {
   $("#period-select").onchange = (e) => { state.asOf = e.target.value; loadReport(); };
   $("#prev-period").onclick = () => stepDay(-1);
   $("#next-period").onclick = () => stepDay(1);
-  $("#file-upload").onchange = (e) => { if (e.target.files[0]) doUpload(e.target.files[0]); };
-  $("#file-empty").onchange = (e) => { if (e.target.files[0]) doUpload(e.target.files[0]); };
+  $("#file-upload").onchange = (e) => { if (e.target.files[0]) promptUpload(e.target.files[0]); e.target.value = ""; };
+  $("#file-empty").onchange = (e) => { if (e.target.files[0]) promptUpload(e.target.files[0]); e.target.value = ""; };
+  $("#form-upload").onsubmit = (e) => {
+    if (e.submitter && e.submitter.value === "cancel") { pendingFile = null; return; }
+    e.preventDefault();
+    const period = $("#up-date").value;
+    if (!period) return;
+    $("#modal-upload").close();
+    const f = pendingFile; pendingFile = null;
+    if (f) doUpload(f, period);
+  };
 
   const expBtn = $("#btn-export"), menu = $("#export-menu");
   expBtn.onclick = () => { menu.hidden = !menu.hidden; };

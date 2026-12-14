@@ -121,7 +121,13 @@ def _dates(s: pd.Series) -> pd.Series:
 
 
 def _key_text(s: pd.Series) -> pd.Series:
-    """Grouping keys as clean strings; blanks become '(blank)', 1001.0 becomes '1001'."""
+    """Grouping keys as clean strings; blanks become '(blank)', 1001.0 becomes '1001'.
+
+    Vectorized for the common cases — an ERP export has tens of thousands of rows and a dozen
+    key columns, so a per-cell Python pass here dominated report build time. Numeric and
+    all-string columns take fast NumPy/pandas paths; only a genuinely mixed object column falls
+    back to the per-cell version (and matches it exactly).
+    """
 
     def one(v: object) -> str:
         if _blank(v):
@@ -132,6 +138,34 @@ def _key_text(s: pd.Series) -> pd.Series:
             return v.strftime("%Y-%m-%d")
         return re.sub(r"\s+", " ", str(v)).strip()
 
+    if pd.api.types.is_bool_dtype(s):
+        return s.map(one).astype(object)
+    if pd.api.types.is_numeric_dtype(s):
+        arr = pd.to_numeric(s, errors="coerce").to_numpy(dtype="float64")
+        finite = np.isfinite(arr)
+        intlike = finite & (arr == np.floor(arr))
+        out = np.empty(len(arr), dtype=object)
+        out[~finite] = "(blank)"
+        if intlike.any():
+            out[intlike] = arr[intlike].astype("int64").astype(str)
+        other = finite & ~intlike
+        if other.any():
+            out[other] = arr[other].astype(str)
+        return pd.Series(out, index=s.index, dtype=object)
+    if pd.api.types.is_datetime64_any_dtype(s):
+        out = s.dt.strftime("%Y-%m-%d")
+        return out.where(~s.isna(), "(blank)").astype(object)
+    if pd.api.types.infer_dtype(s, skipna=True) in ("string", "empty"):
+        cleaned = s.astype("string").str.strip()
+        # collapse internal runs of whitespace only on the (usually few) cells that have them —
+        # the per-cell regex is what made this slow on 40k-row columns.
+        need = (cleaned.str.contains("  ", regex=False, na=False)
+                | cleaned.str.contains("\t", regex=False, na=False)
+                | cleaned.str.contains("\n", regex=False, na=False))
+        if need.any():
+            cleaned = cleaned.mask(need, cleaned.str.replace(r"\s+", " ", regex=True))
+        blank = cleaned.isna() | cleaned.eq("")
+        return cleaned.mask(blank, "(blank)").astype(object)
     return s.map(one).astype(object)
 
 

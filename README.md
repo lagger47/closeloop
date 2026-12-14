@@ -15,10 +15,11 @@ Switch the lens in one click across **credit analyst, dispute analyst, AR owner,
 
 ## The views
 
-- **Overview (management).** KPI row (Total AR, current, past due + %, collected, collected past due, deductions open/resolved, customers), a 30-day **AR & past-due trend**, **collections by day**, **AR by region**, **aging**, **top analysts** and **top 5 customers**.
+- **Overview (management).** A scrollable dashboard: an **insight strip** that reads the day in plain English, a KPI row (Total AR, current, past due + %, collected, **baseline target + attainment**, deductions open/resolved, customers, analysts), trend charts (**AR & past due**, **collected vs baseline**, **daily collections by aging bucket**), and as-of splits (aging, today's collections by bucket, AR by region and business unit, top analysts, top customers).
+- **Analysts (contest).** A leaderboard ranked by **attainment** against each analyst's **baseline** — a share of their portfolio (a % of Total AR or past due), so a big book and a small book are judged fairly. Podium, collected-vs-target and collectible-AR bars, and a click-through to each analyst: an attainment ring, their **daily collections by aging bucket** (which bucket, which day), trends, customers and a day-by-day table, with a **custom target** override per person.
 - **Breakdown.** Pick any dimension and get a sortable metric table and a bar chart, with a **top-N** control.
 - **Customers.** Top customers by AR and by past due, plus a full table with past-due %, collected and deductions.
-- **Analyst mapping.** The customer → credit/dispute-analyst table, editable inline or replaceable by upload.
+- **Mapping.** The customer → credit/dispute-analyst table, editable inline or replaceable by upload.
 - **Columns & rules.** Map each column to its role, and set the **row-classification rules** (first match wins, AND/OR conditions on any column) that decide what counts as an invoice, credit memo, deduction or payment — with a live preview. Only invoices count toward the AR book; credits and deductions are reported separately.
 - **Daily uploads.** Every day's file, with row counts and a delete.
 

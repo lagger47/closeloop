@@ -129,6 +129,17 @@
     </form>
   </dialog>
 
+  <dialog class="modal" id="modal-upload">
+    <form method="dialog" id="form-upload">
+      <h2>Upload a day's report</h2>
+      <p class="muted">Collections and deduction-resolutions come from the change between consecutive days, so set the date this report is <b>as of</b>. Upload earlier days too, to backfill history and comparisons.</p>
+      <div class="up-file-line" id="up-file-line"></div>
+      <label class="field"><span>Report date (as of)</span><input type="date" name="period" id="up-date" required></label>
+      <p class="muted up-hint" id="up-date-hint"></p>
+      <div class="modal-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary">Upload</button></div>
+    </form>
+  </dialog>
+
   <script src="/static/app.js"></script>
 </body>
 </html>

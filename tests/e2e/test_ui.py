@@ -70,10 +70,11 @@ def test_full_walkthrough(page, server):
     page.click("#btn-demo")
     page.wait_for_selector(".kpi-value", timeout=20000)
 
-    # Overview KPIs present
+    # Overview KPIs + insight strip present
     kpis = page.locator(".kpi-label").all_inner_texts()
-    assert "Total AR" in kpis and "Past due" in kpis and "Deductions resolved" in kpis
-    assert page.locator(".hchart svg").count() >= 2  # trend + bars
+    assert "Total AR" in kpis and "Past due" in kpis and "Baseline target" in kpis
+    assert page.locator(".insights .ins").count() >= 1
+    assert page.locator(".hchart svg").count() >= 3  # trend lines + stacked daily + splits
 
     # Breakdown: switch dimension to region
     page.click('#tabs button[data-tab="breakdown"]')
@@ -86,8 +87,9 @@ def test_full_walkthrough(page, server):
     page.click('#tabs button[data-tab="overview"]')
     page.wait_for_selector(".filterbar .fdim-btn")
     page.click(".filterbar .fdim-btn")
-    page.wait_for_selector(".fdim-pop input")
-    page.check(".fdim-pop input", force=True)
+    # all dimension popovers are in the DOM at once (hidden); scope to the open one
+    page.wait_for_selector(".fdim-pop:not([hidden]) input")
+    page.locator(".fdim-pop:not([hidden]) input").first.check()
     page.wait_for_selector("#filterbar .chip.sel")
     page.click("#fb-clear")
     page.wait_for_selector("#filterbar .chip.sel", state="detached")
@@ -97,8 +99,20 @@ def test_full_walkthrough(page, server):
     page.wait_for_selector(".data-table.amap", state="detached")
     page.wait_for_selector(".data-table tbody tr")
 
-    # Analyst mapping editable table
+    # Analysts contest: leaderboard, baseline controls, drill-down
     page.click('#tabs button[data-tab="analysts"]')
+    page.wait_for_selector(".podium")
+    page.wait_for_selector(".baseline-row")
+    page.wait_for_selector(".data-table.rowlink tbody tr")
+    page.click(".data-table.rowlink tbody tr")
+    page.wait_for_selector(".ring")             # per-analyst attainment ring
+    page.wait_for_selector("#an-back")
+    assert page.locator(".hchart svg").count() >= 3  # daily buckets + two trend lines
+    page.click("#an-back")
+    page.wait_for_selector(".podium")
+
+    # Analyst mapping editable table (its own tab)
+    page.click('#tabs button[data-tab="mapping"]')
     page.wait_for_selector(".data-table.amap tbody tr")
 
     # Columns & rules preview

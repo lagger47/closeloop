@@ -80,6 +80,10 @@ OPS = [
 _DEFAULT_TYPE = "invoice"
 _BLANK = "(unassigned)"
 
+# Each analyst's daily collection target is a fraction of their portfolio (past-due book by default),
+# so performance is judged against the size of the book they carry. Overridable per analyst.
+DEFAULT_BASELINE = {"basis": "open", "pct": 0.10, "overrides": {}}
+
 
 # ---------------------------------------------------------------- mapping suggestion
 def suggest_mapping(profile: list[dict], info: dict | None = None) -> dict:
@@ -321,6 +325,8 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
     ab = _col(df, mapping, "aging_bucket")
     if ab is not None:
         data["aging_bucket"] = _key_text(ab).replace("(blank)", _BLANK)
+    else:  # no bucket column mapped — fall back to a two-bucket split from the overdue test
+        data["aging_bucket"] = overdue.map({True: "Past due", False: "Current"})
     # customer dimension = name (fall back to number)
     data["customer"] = data["customer"].replace("(blank)", _BLANK)
 
@@ -344,37 +350,64 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
     return frame, notes
 
 
+# ---------------------------------------------------------------- aging buckets
+_DIM_KEYS = [d["key"] for d in DIMENSIONS] + ["customer_no"]
+
+
+def _is_current_bucket(label: str) -> bool:
+    s = str(label).strip().lower()
+    if s.startswith("current") or "future" in s or s in ("", _BLANK.lower()):
+        return True
+    br = bucket_range(str(label))
+    return bool(br and (br[0] is None or br[0] < 1))
+
+
+def order_buckets(labels) -> list[str]:
+    def key(label):
+        if _is_current_bucket(label):
+            return (-1, 0)
+        br = bucket_range(str(label))
+        return (0, br[0]) if br and br[0] is not None else (1, str(label))
+    return sorted({str(x) for x in labels}, key=key)
+
+
 # ---------------------------------------------------------------- daily flows (collected / resolved)
-def _keyed_book(frame: pd.DataFrame, types: set[str] | None) -> pd.DataFrame:
+def _keyed_open(frame: pd.DataFrame, types: set[str] | None) -> pd.Series:
+    """Per-key open balance for the selected item types (used as the 'today' side of a diff)."""
     sel = frame if types is None else frame[frame["type"].isin(types)]
     if not len(sel):
-        return pd.DataFrame(columns=["open", "cur", "past"]).set_index(pd.Index([], name="key"))
-    return sel.groupby("key").agg(open=("open", "sum"), cur=("cur", "sum"), past=("past", "sum"))
+        return pd.Series(dtype=float, name="open")
+    return sel.groupby("key")["open"].sum()
 
 
-def _collected(prior: pd.DataFrame, cur: pd.DataFrame) -> pd.DataFrame:
-    """Per-key collection between two days (drop in the invoice book), split current vs past due."""
-    if not len(prior):
-        return pd.DataFrame(columns=["collected", "c_cur", "c_past"]).set_index(pd.Index([], name="key"))
-    j = prior[["open", "cur", "past"]].join(cur["open"].rename("now"), how="left")
-    j["now"] = j["now"].fillna(0.0)
-    j["collected"] = (j["open"] - j["now"]).clip(lower=0.0)
-    frac_past = (j["past"] / j["open"]).where(j["open"] > 0, 0.0).clip(0.0, 1.0)
-    j["c_past"] = j["collected"] * frac_past
-    j["c_cur"] = j["collected"] - j["c_past"]
-    return j[["collected", "c_cur", "c_past"]][j["collected"] > 0.004]
+def _collected_detail(prior: pd.DataFrame, cur_open: pd.Series, coll_types: set[str] | None) -> pd.DataFrame:
+    """Per-key collection (drop in the invoice book) carrying the prior day's bucket and every dimension,
+    so collections can be rolled up by analyst, region, … and split by aging bucket."""
+    pri_inv = prior if coll_types is None else prior[prior["type"].isin(coll_types)]
+    if not len(pri_inv):
+        return pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
+    firsts = pri_inv.sort_values("open", ascending=False).groupby("key").first()
+    g = pri_inv.groupby("key")["open"].sum().to_frame("was")
+    g["now"] = cur_open.reindex(g.index).fillna(0.0) if len(cur_open) else 0.0
+    g["collected"] = (g["was"] - g["now"]).clip(lower=0.0)
+    g["bucket"] = firsts["aging_bucket"].reindex(g.index)
+    for dim in _DIM_KEYS:
+        g[dim] = firsts[dim].reindex(g.index) if dim in firsts.columns else _BLANK
+    return g[g["collected"] > 0.004].reset_index(drop=True)
 
 
-def _resolved(prior: pd.DataFrame, cur: pd.DataFrame) -> pd.Series:
-    """Per-key drop in a book's absolute open (e.g. deductions resolved)."""
-    if not len(prior):
-        return pd.Series(dtype=float, name="resolved")
-    pa = prior["open"].abs().rename("was")
-    na = cur["open"].abs().rename("now") if len(cur) else pd.Series(dtype=float)
-    j = pd.concat([pa, na], axis=1).reindex(pa.index)
-    j["now"] = j["now"].fillna(0.0)
-    r = (j["was"] - j["now"]).clip(lower=0.0)
-    return r[r > 0.004].rename("resolved")
+def _resolved_detail(prior: pd.DataFrame, cur_open: pd.Series) -> pd.DataFrame:
+    """Per-key drop in the open-deduction book (deductions resolved), carrying every dimension."""
+    ded = prior[prior["type"] == "deduction"]
+    if not len(ded):
+        return pd.DataFrame(columns=["resolved", *_DIM_KEYS])
+    firsts = ded.groupby("key").first()
+    g = ded.groupby("key")["open"].apply(lambda s: s.abs().sum()).to_frame("was")
+    g["now"] = cur_open.reindex(g.index).abs().fillna(0.0) if len(cur_open) else 0.0
+    g["resolved"] = (g["was"] - g["now"]).clip(lower=0.0)
+    for dim in _DIM_KEYS:
+        g[dim] = firsts[dim].reindex(g.index) if dim in firsts.columns else _BLANK
+    return g[g["resolved"] > 0.004].reset_index(drop=True)
 
 
 # ---------------------------------------------------------------- aggregation
@@ -397,15 +430,13 @@ def _apply_filters(frame: pd.DataFrame, filters: list[dict] | None) -> pd.DataFr
     return frame
 
 
-def _dim_lookup(frame: pd.DataFrame, dim: str) -> pd.Series:
-    return frame.groupby("key")[dim].first() if dim in frame.columns else pd.Series(dtype=object)
-
-
-def aggregate(today: pd.DataFrame, prior: pd.DataFrame | None, collected: pd.DataFrame,
-              resolved: pd.Series, dimension: str, coll_types: set[str] | None,
-              filters: list[dict] | None = None, top_n: int | None = None) -> list[dict]:
-    """Per-dimension AR metrics for one day. Stock from today; flows attributed by the prior day's dim."""
+def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.DataFrame,
+              dimension: str, coll_types: set[str] | None, filters: list[dict] | None = None,
+              top_n: int | None = None, baseline: dict | None = None, want_buckets: bool = False) -> list[dict]:
+    """Per-dimension AR metrics for one day. Stock from today; flows attributed by the prior day's dim/bucket."""
     today = _apply_filters(today, filters)
+    detail = _apply_filters(detail, filters)
+    resolved_detail = _apply_filters(resolved_detail, filters)
     inv = today if coll_types is None else today[today["type"].isin(coll_types)]
     ded = today[today["type"] == "deduction"]
     cre = today[today["type"] == "credit"]
@@ -417,29 +448,45 @@ def aggregate(today: pd.DataFrame, prior: pd.DataFrame | None, collected: pd.Dat
     g_ded = ded.assign(a=ded["open"].abs()).groupby(dimension)["a"].sum()
     g_cre = cre.assign(a=cre["open"].abs()).groupby(dimension)["a"].sum()
 
-    # Flows: attribute by the prior snapshot's dimension value for each key.
-    prior_dim = _dim_lookup(_apply_filters(prior, filters), dimension) if prior is not None and len(prior) else pd.Series(dtype=object)
-    coll = collected.join(prior_dim.rename("_dim"), how="left")
-    f_coll = coll.groupby("_dim").agg(collected=("collected", "sum"), c_cur=("c_cur", "sum"), c_past=("c_past", "sum")) if len(coll) else pd.DataFrame()
-    res = resolved.to_frame().join(prior_dim.rename("_dim"), how="left") if len(resolved) else pd.DataFrame()
-    f_res = res.groupby("_dim")["resolved"].sum() if len(res) else pd.Series(dtype=float)
+    if len(detail):
+        d = detail.copy()
+        d["_cur"] = d["bucket"].map(_is_current_bucket)
+        f_coll = d.groupby(dimension)["collected"].sum()
+        f_cur = d[d["_cur"]].groupby(dimension)["collected"].sum()
+        bucket_by_dim = d.groupby([dimension, "bucket"])["collected"].sum() if want_buckets else None
+    else:
+        f_coll = f_cur = pd.Series(dtype=float)
+        bucket_by_dim = None
+    f_res = resolved_detail.groupby(dimension)["resolved"].sum() if len(resolved_detail) else pd.Series(dtype=float)
 
     names = sorted(set(g_open.index) | set(g_ded.index) | set(f_coll.index) | set(f_res.index))
+    base = baseline or DEFAULT_BASELINE
+    basis = base.get("basis", "past_due")
+    basis = basis if basis in ("open", "past_due") else "past_due"
+    pct = float(base.get("pct") or 0)
+    overrides = base.get("overrides") or {}
     rows = []
     for name in names:
         openv = float(g_open["open"].get(name, 0.0)) if name in g_open.index else 0.0
         pastv = float(g_open["past"].get(name, 0.0)) if name in g_open.index else 0.0
-        rows.append({
+        coll = float(f_coll.get(name, 0.0))
+        coll_cur = float(f_cur.get(name, 0.0))
+        row = {
             "name": name, "open": openv, "current": float(g_open["cur"].get(name, 0.0)) if name in g_open.index else 0.0,
             "past_due": pastv, "pastdue_pct": (pastv / openv if openv > 0 else None),
             "accounts": int(g_open["accounts"].get(name, 0)) if name in g_open.index else 0,
             "customers": int(g_open["customers"].get(name, 0)) if name in g_open.index else 0,
-            "collected": float(f_coll["collected"].get(name, 0.0)) if name in getattr(f_coll, "index", []) else 0.0,
-            "collected_current": float(f_coll["c_cur"].get(name, 0.0)) if name in getattr(f_coll, "index", []) else 0.0,
-            "collected_pastdue": float(f_coll["c_past"].get(name, 0.0)) if name in getattr(f_coll, "index", []) else 0.0,
+            "collected": coll, "collected_current": coll_cur, "collected_pastdue": coll - coll_cur,
             "deductions": float(g_ded.get(name, 0.0)), "credits": float(g_cre.get(name, 0.0)),
             "deductions_resolved": float(f_res.get(name, 0.0)) if len(f_res) else 0.0,
-        })
+        }
+        ov = overrides.get(name)
+        target = float(ov) if ov not in (None, "") else (pastv if basis == "past_due" else openv) * pct
+        row["target"] = target
+        row["attainment"] = (coll / target) if target > 0 else None
+        if want_buckets and bucket_by_dim is not None and name in bucket_by_dim.index.get_level_values(0):
+            row["collected_by_bucket"] = {str(b): float(v) for b, v in bucket_by_dim[name].items() if v > 0.004}
+        rows.append(row)
     rows.sort(key=lambda r: -r["open"])
     for i, r in enumerate(rows):
         r["rank"] = i + 1
@@ -449,15 +496,22 @@ def aggregate(today: pd.DataFrame, prior: pd.DataFrame | None, collected: pd.Dat
 def _totals(rows: list[dict]) -> dict:
     openv = sum(r["open"] for r in rows)
     past = sum(r["past_due"] for r in rows)
+    coll = sum(r["collected"] for r in rows)
+    target = sum(r.get("target", 0) or 0 for r in rows)
+    by_bucket: dict[str, float] = {}
+    for r in rows:
+        for b, v in (r.get("collected_by_bucket") or {}).items():
+            by_bucket[b] = by_bucket.get(b, 0.0) + v
     return {
         "open": openv, "current": sum(r["current"] for r in rows), "past_due": past,
         "pastdue_pct": (past / openv if openv > 0 else None),
-        "collected": sum(r["collected"] for r in rows), "collected_pastdue": sum(r["collected_pastdue"] for r in rows),
+        "collected": coll, "collected_pastdue": sum(r["collected_pastdue"] for r in rows),
         "collected_current": sum(r["collected_current"] for r in rows),
         "deductions": sum(r["deductions"] for r in rows), "credits": sum(r["credits"] for r in rows),
         "deductions_resolved": sum(r["deductions_resolved"] for r in rows),
         "accounts": sum(r["accounts"] for r in rows), "customers": sum(r["customers"] for r in rows),
-        "groups": len(rows),
+        "target": target, "attainment": (coll / target if target > 0 else None),
+        "collected_by_bucket": by_bucket, "groups": len(rows),
     }
 
 
@@ -485,7 +539,10 @@ def _trend(by_day: dict[str, dict], dates: list[str], as_of: str) -> dict:
         if lo and dd and not (lo <= dd <= end):
             continue
         t = by_day[d]
-        pts.append({"date": d, "open": t["open"], "past_due": t["past_due"], "collected": t["collected"]})
+        pts.append({"date": d, "open": t["open"], "past_due": t["past_due"], "collected": t["collected"],
+                    "target": t.get("target", 0.0), "attainment": t.get("attainment"),
+                    "deductions_resolved": t.get("deductions_resolved", 0.0),
+                    "by_bucket": t.get("collected_by_bucket", {})})
     return {"id": "trend", "title": "AR and collections by day", "points": pts}
 
 
@@ -520,19 +577,16 @@ def preview(frame: pd.DataFrame, mapping: dict) -> dict:
 
 
 # ---------------------------------------------------------------- the report
-def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
-        as_of: str | None = None, dimension: str = "credit_analyst", filters: list[dict] | None = None,
-        top_n: int | None = None) -> dict:
-    """Build the AR dashboard payload for one day, grouped by ``dimension``."""
+_EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
+_EMPTY_RES = pd.DataFrame(columns=["resolved", *_DIM_KEYS])
+
+
+def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None):
+    """Parse every snapshot and derive the per-day collected/resolved detail frames."""
     snaps = sorted(snapshots, key=lambda x: x[0])
     dates = [d for d, _ in snaps]
     if not dates:
         raise ValueError("No snapshots to report on.")
-    as_of = as_of or dates[-1]
-    if as_of not in dates:
-        raise ValueError(f"No snapshot for {as_of}.")
-    idx = dates.index(as_of)
-
     parsed: dict[str, pd.DataFrame] = {}
     notes: list[str] = []
     for d, df in snaps:
@@ -540,46 +594,105 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
         for msg in n:
             if msg not in notes:
                 notes.append(msg)
-
     coll_types = collectible_set(mapping)
-    inv_books = {d: _keyed_book(parsed[d], coll_types) for d in dates}
-    ded_books = {d: _keyed_book(parsed[d][parsed[d]["type"] == "deduction"], None) for d in dates}
-
-    collected_by_day: dict[str, pd.DataFrame] = {}
-    resolved_by_day: dict[str, pd.Series] = {}
+    inv_open = {d: _keyed_open(parsed[d], coll_types) for d in dates}
+    ded_open = {d: _keyed_open(parsed[d][parsed[d]["type"] == "deduction"], None) for d in dates}
+    detail_by_day: dict[str, pd.DataFrame] = {dates[0]: _EMPTY_DETAIL}
+    resolved_by_day: dict[str, pd.DataFrame] = {dates[0]: _EMPTY_RES}
     for i in range(1, len(dates)):
-        collected_by_day[dates[i]] = _collected(inv_books[dates[i - 1]], inv_books[dates[i]])
-        resolved_by_day[dates[i]] = _resolved(ded_books[dates[i - 1]], ded_books[dates[i]])
+        detail_by_day[dates[i]] = _collected_detail(parsed[dates[i - 1]], inv_open[dates[i]], coll_types)
+        resolved_by_day[dates[i]] = _resolved_detail(parsed[dates[i - 1]], ded_open[dates[i]])
+    buckets = order_buckets(pd.concat([parsed[d]["aging_bucket"] for d in dates], ignore_index=True)) \
+        if any("aging_bucket" in parsed[d].columns for d in dates) else []
+    return dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, notes
 
-    today = parsed[as_of]
-    prior = parsed[dates[idx - 1]] if idx > 0 else None
-    collected = collected_by_day.get(as_of, _collected(pd.DataFrame(columns=["open", "cur", "past"]).set_index(pd.Index([], name="key")),
-                                                        pd.DataFrame(columns=["open"]).set_index(pd.Index([], name="key"))))
-    resolved = resolved_by_day.get(as_of, pd.Series(dtype=float, name="resolved"))
 
+def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
+        as_of: str | None = None, dimension: str = "credit_analyst", filters: list[dict] | None = None,
+        top_n: int | None = None, baseline: dict | None = None, prepared: tuple | None = None) -> dict:
+    """Build the AR dashboard payload for one day, grouped by ``dimension``.
+
+    ``prepared`` is the cached output of :func:`_prepare`; pass it to skip re-parsing every
+    snapshot on each report build (dimension switch, filter, day-step, …)."""
+    dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, notes = prepared or _prepare(snapshots, mapping, analyst_map)
+    as_of = as_of or dates[-1]
+    if as_of not in dates:
+        raise ValueError(f"No snapshot for {as_of}.")
+    idx = dates.index(as_of)
+    baseline = baseline or DEFAULT_BASELINE
     if dimension not in {d["key"] for d in DIMENSIONS}:
         dimension = "credit_analyst"
-    rows = aggregate(today, prior, collected, resolved, dimension, coll_types, filters, top_n)
-    team = _totals(aggregate(today, prior, collected, resolved, dimension, coll_types, filters, None))
+
+    today = parsed[as_of]
+    detail = detail_by_day[as_of]
+    resolved = resolved_by_day[as_of]
+    rows = aggregate(today, detail, resolved, dimension, coll_types, filters, top_n, baseline, want_buckets=True)
+    team = _totals(aggregate(today, detail, resolved, dimension, coll_types, filters, None, baseline, want_buckets=True))
 
     # Per-day team totals for the trend (respecting filters).
     by_day: dict[str, dict] = {}
-    for i, d in enumerate(dates):
-        c = collected_by_day.get(d, pd.DataFrame())
-        p = parsed[dates[i - 1]] if i > 0 else None
-        by_day[d] = _totals(aggregate(parsed[d], p, c if len(c) else _collected(pd.DataFrame(columns=["open", "cur", "past"]).set_index(pd.Index([], name="key")), pd.DataFrame(columns=["open"]).set_index(pd.Index([], name="key"))),
-                                      resolved_by_day.get(d, pd.Series(dtype=float, name="resolved")), dimension, coll_types, filters, None))
+    for d in dates:
+        by_day[d] = _totals(aggregate(parsed[d], detail_by_day[d], resolved_by_day[d], dimension,
+                                      coll_types, filters, None, baseline, want_buckets=True))
 
     today_f = _apply_filters(today, filters)
-    customers = aggregate(today, prior, collected, resolved, "customer", coll_types, filters, None)
+    customers = aggregate(today, detail, resolved, "customer", coll_types, filters, None, baseline)
     return {
         "kind": "ar", "as_of": as_of, "dimension": dimension, "dimensions": DIMENSIONS,
-        "dim_label": DIM_LABEL.get(dimension, dimension),
+        "dim_label": DIM_LABEL.get(dimension, dimension), "buckets": buckets, "baseline": baseline,
         "rows": rows, "team": team, "customers": customers[:50],
         "aging": _aging(today_f, mapping, coll_types), "trend": _trend(by_day, dates, as_of),
+        "collected_by_bucket": _bucket_series(team), "prior": dates[idx - 1] if idx > 0 else None,
         "filter_options": filter_options(today_f), "active_filters": filters or [],
-        "periods": dates, "has_prior": prior is not None, "notes": notes,
+        "periods": dates, "has_prior": idx > 0, "notes": notes,
         "mapping_applied": bool(analyst_map),
+    }
+
+
+def _bucket_series(team: dict) -> list[dict]:
+    by = team.get("collected_by_bucket") or {}
+    return [{"label": b, "amount": by[b]} for b in order_buckets(by.keys())]
+
+
+def analyst_report(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None,
+                   dimension: str, name: str, as_of: str | None = None, baseline: dict | None = None,
+                   prepared: tuple | None = None) -> dict:
+    """Deep-dive one member of a dimension (e.g. one analyst): daily collections by aging bucket,
+    attainment vs target over time, their aging today and their customers."""
+    dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, _ = prepared or _prepare(snapshots, mapping, analyst_map)
+    as_of = as_of or dates[-1]
+    if as_of not in dates:
+        raise ValueError(f"No snapshot for {as_of}.")
+    if dimension not in {d["key"] for d in DIMENSIONS}:
+        dimension = "credit_analyst"
+    baseline = baseline or DEFAULT_BASELINE
+    flt = [{"column": dimension, "op": "in", "value": [name]}]
+
+    # Daily collection split by aging bucket + attainment vs that day's target.
+    daily = []
+    for d in dates:
+        rows = aggregate(parsed[d], detail_by_day[d], resolved_by_day[d], dimension, coll_types, flt,
+                         None, baseline, want_buckets=True)
+        row = next((r for r in rows if r["name"] == name), None)
+        pt = {"date": d, "collected": 0.0, "target": 0.0, "attainment": None, "by_bucket": {}}
+        if row:
+            pt.update({"collected": row["collected"], "target": row.get("target", 0.0),
+                       "attainment": row.get("attainment"), "by_bucket": row.get("collected_by_bucket", {}),
+                       "open": row["open"], "past_due": row["past_due"]})
+        daily.append(pt)
+
+    today = parsed[as_of]
+    rows_today = aggregate(today, detail_by_day[as_of], resolved_by_day[as_of], dimension, coll_types,
+                           flt, None, baseline, want_buckets=True)
+    summary = next((r for r in rows_today if r["name"] == name), None) or {"name": name}
+    today_f = today[today[dimension] == name] if dimension in today.columns else today.iloc[0:0]
+    customers = aggregate(today, detail_by_day[as_of], resolved_by_day[as_of], "customer", coll_types,
+                          flt, None, baseline)
+    return {
+        "name": name, "dimension": dimension, "dim_label": DIM_LABEL.get(dimension, dimension),
+        "as_of": as_of, "buckets": buckets, "summary": summary, "daily": daily,
+        "aging": _aging(today_f, mapping, coll_types), "customers": customers[:50],
+        "periods": dates, "baseline": baseline,
     }
 
 

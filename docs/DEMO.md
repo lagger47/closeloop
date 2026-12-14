@@ -10,33 +10,45 @@ Start the app (`run.sh` / `run.bat`, or `closeloop serve`) and click **Load demo
 
 ## 2. Overview — the management view
 
-The **Overview** tab is the CFO view:
+The **Overview** tab is the scrollable CFO view:
 
-- KPI row: **Total AR**, current, **past due** (with past-due %), **collected** today, **collected past due**, **deductions open**, **deductions resolved**, and the customer / open-item count. The Total AR tile shows the day-on-day change.
-- **AR & past-due trend** over the last 30 days, and **collections by day**.
-- **AR by region**, **aging**, **top analysts** and **top 5 customers**.
+- An **insight strip** that reads the day in plain English — attainment vs baseline, past-due share, the day's top collector, the baseline leader, deductions resolved.
+- KPI row: **Total AR**, current, **past due** (with past-due %), **collected** today, **baseline target** (with attainment), **deductions open** (with resolved-today), and the customer / analyst counts. The Total AR tile shows the day-on-day change.
+- Trend charts: **AR & past-due by day**, **collected vs baseline by day**, and **daily collections by aging bucket** — a stacked chart showing exactly which bucket the cash came from, each day.
+- As-of splits: **open AR by aging bucket**, **today's collections by bucket**, **AR by region** and **by business unit**, plus **top analysts by collectible AR** and **top customers**.
 
 Use the **‹ ›** buttons (or `[` / `]`) to step through the days and watch collections accumulate.
 
-## 3. Breakdown — any dimension
+## 3. Analysts — the collections contest
+
+The **Analysts** tab is a contest view, ranked by **attainment** against each analyst's baseline:
+
+- Pick the lens — credit analyst, dispute analyst, AR owner, team or portfolio leader.
+- Set the **performance baseline**: each analyst's daily target is a share of their portfolio (a % of their Total AR or past due), so a big-book and a small-book analyst are judged fairly. Change the basis or rate and every target recomputes.
+- A **podium** of the top three, **collected-vs-target** and **collectible-AR** bars, and a full **leaderboard** with an attainment bar per analyst.
+- Click anyone to drill in: an attainment ring, their **daily collections by aging bucket**, collected-vs-baseline and open-AR trends, their customers, and a day-by-day table — plus a **custom target** override for that person.
+
+![Analysts contest](img/ar-analysts.png)
+
+## 4. Breakdown — any dimension
 
 Open **Breakdown** and pick a lens: credit analyst, dispute analyst, AR owner, team, portfolio leader, region, country, plant, business unit, product group, customer group or customer. You get a bar chart and a sortable table of every metric, with a **top-N** control (Top 5 / 10 / 20).
 
 ![Breakdown by region](img/ar-breakdown.png)
 
-## 4. Filter — the team-lead view
+## 5. Filter — the team-lead view
 
 The **Filter** bar (top of every tab) is built from your data. Open a dimension — say **Region** — and tick one value. Every view now recomputes for just that slice, so a team lead can filter to their region or team and see each analyst in it ranked. Filters stack; **Clear all** resets them.
 
-## 5. Customers
+## 6. Customers
 
 The **Customers** tab ranks customers by AR and by past due, with a full table of past-due %, collected and deductions — the drill-down for "which accounts are driving the number?".
 
-## 6. Analyst mapping
+## 7. Mapping
 
-**Analyst mapping** shows the customer → credit-analyst / dispute-analyst table. Edit any cell inline and **Save edits**, or **Upload mapping** to replace it from a file (try `samples/Analyst_Mapping.csv`). Credit analysts own the receivable; dispute analysts own deductions.
+**Mapping** shows the customer → credit-analyst / dispute-analyst table. Edit any cell inline and **Save edits**, or **Upload mapping** to replace it from a file (try `samples/Analyst_Mapping.csv`). Credit analysts own the receivable; dispute analysts own deductions.
 
-## 7. Columns & rules
+## 8. Columns & rules
 
 **Columns & rules** is where you make it fit your ERP:
 
@@ -45,7 +57,7 @@ The **Customers** tab ranks customers by AR and by past due, with a full table o
 
 ![Columns and rules](img/ar-rules.png)
 
-## 8. Daily uploads & export
+## 9. Daily uploads & export
 
 **Daily uploads** lists every day's file (with a delete). Upload a new day here, via **Upload day**, or by dragging a file onto the window — collections and deduction resolutions come from the change between consecutive days.
 

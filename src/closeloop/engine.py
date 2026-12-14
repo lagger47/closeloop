@@ -9,6 +9,9 @@ from datetime import date
 DEFAULT_SETTINGS: dict = {
     "company_name": "",
     "currency": "USD",
+    # Collection-target baseline: each analyst's daily target is `pct` of their portfolio
+    # (`basis`: total AR "open" or "past_due"), overridable per analyst by name.
+    "baseline": {"basis": "open", "pct": 0.10, "overrides": {}},
 }
 
 

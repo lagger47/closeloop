@@ -81,6 +81,42 @@ def test_upload_detects_date_and_appends_snapshot(client):
     assert r["team"]["collected"] >= 0
 
 
+def test_upload_explicit_period_overrides_filename(client):
+    """A past day can be backfilled even when the file name carries no date."""
+    ws = client.post("/api/workspaces", json={"name": "Backfill"}).json()
+    wid = ws["id"]
+    snaps = generate_ar(days=2)
+    # filenames have NO date; set the period explicitly via the form field
+    client.post(f"/api/workspaces/{wid}/upload", data={"period": snaps[1][0]},
+                files={"file": ("today.csv", _csv(snaps[1][1]), "text/csv")})
+    r1 = client.post(f"/api/workspaces/{wid}/upload", data={"period": snaps[0][0]},
+                     files={"file": ("book.csv", _csv(snaps[0][1]), "text/csv")})
+    assert r1.json()["period"] == snaps[0][0]
+    periods = [p["period"] for p in client.get(f"/api/workspaces/{wid}/periods").json()]
+    assert set(periods) == {snaps[0][0], snaps[1][0]}       # both days present, not collapsed onto today
+    # a bad period is rejected
+    bad = client.post(f"/api/workspaces/{wid}/upload", data={"period": "2026/13/40"},
+                      files={"file": ("x.csv", _csv(snaps[0][1]), "text/csv")})
+    assert bad.status_code == 422
+
+
+def test_parse_cache_reuses_frames(client):
+    """Repeated report builds reuse cached parsed frames instead of re-parsing raw files."""
+    ws = client.post("/api/workspaces", json={"name": "Cached"}).json()
+    wid = ws["id"]
+    for day, df in generate_ar(days=3):
+        client.post(f"/api/workspaces/{wid}/upload", data={"period": day},
+                    files={"file": ("f.csv", _csv(df), "text/csv")})
+    app = client.app
+    app.state.parse_cache.clear()
+    client.get(f"/api/workspaces/{wid}/report")
+    assert len(app.state.parse_cache) == 3                  # one entry per day, parsed once
+    snap = dict(app.state.parse_cache)
+    client.get(f"/api/workspaces/{wid}/report", params={"dimension": "region"})
+    # same objects reused (no re-parse): identity holds
+    assert all(app.state.parse_cache[k] is snap[k] for k in snap)
+
+
 def test_mapping_edit_and_preview(demo_ws, client):
     wid = demo_ws["id"]
     mp = client.get(f"/api/workspaces/{wid}/mapping").json()
@@ -123,6 +159,32 @@ def test_exports(demo_ws, client):
     assert xl.status_code == 200 and xl.content[:2] == b"PK"
     ht = client.get(f"/api/workspaces/{wid}/export.html", params={"dimension": "region"})
     assert ht.status_code == 200 and "AR by region" in ht.text
+
+
+def test_report_has_buckets_and_baseline(demo_ws, client):
+    r = client.get(f"/api/workspaces/{demo_ws['id']}/report").json()
+    assert r["buckets"]
+    assert r["team"]["target"] > 0 and r["team"]["attainment"] is not None
+    assert r["rows"][0]["target"] >= 0
+    assert "collected_by_bucket" in r["team"]
+
+
+def test_analyst_detail_endpoint(demo_ws, client):
+    wid = demo_ws["id"]
+    name = client.get(f"/api/workspaces/{wid}/report").json()["rows"][0]["name"]
+    d = client.get(f"/api/workspaces/{wid}/analyst", params={"name": name}).json()
+    assert d["name"] == name
+    assert len(d["daily"]) == 10
+    assert d["customers"] and d["aging"]
+
+
+def test_baseline_patch_changes_targets(demo_ws, client):
+    wid = demo_ws["id"]
+    name = client.get(f"/api/workspaces/{wid}/report").json()["rows"][0]["name"]
+    client.patch(f"/api/workspaces/{wid}", json={"settings": {
+        "baseline": {"basis": "past_due", "pct": 0.2, "overrides": {name: 12345}}}})
+    row = {x["name"]: x for x in client.get(f"/api/workspaces/{wid}/report").json()["rows"]}[name]
+    assert round(row["target"]) == 12345
 
 
 def test_portfolio(demo_ws, client):
