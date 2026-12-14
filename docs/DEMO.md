@@ -76,3 +76,14 @@ You can also click **Load demo company** on the welcome screen. It sets everythi
 ## Other files that work
 
 Anything tabular works: a sales extract (group by region and product, monthly trend from a date column), an expense report by cost centre, a headcount tracker. Name the amount column and the groupings in the brief, and the same dashboard, comparisons and exports follow.
+
+## Collections contest: a daily analyst leaderboard
+
+Management wants to see, every day, which collections analyst pulled in the most — from current and from past due. CloseLoop builds this from the **daily SAP open-AR dump** alone; there is no payments feed. Each day's collections are the drop in each account's open balance versus the previous day, credited to the analyst who owned it and split current vs past due by the prior day's aging.
+
+1. **Create a *Collections contest* workspace** (or click **Load demo company**, which includes one with ten daily dumps), then upload today's dump. The app reads the snapshot date from the file or its name (e.g. `SAP_Open_AR_2026-12-11.csv`) and files it under that day. Upload tomorrow's dump the same way — history stays.
+2. **Columns & rules.** Map the analyst, open amount, customer, invoice and due date. Then set **classification rules**: how your team identifies an invoice, credit memo or deduction. A rule is "*this* is a *credit memo* when **all / any** of these conditions hold", and a condition tests any column — document type on its own, or document type *and* posting key, or anything else. Rules run top to bottom and the first match wins; anything unmatched falls to the default type. Only the types you mark **collectible** (invoices, by default) count toward the book — credits and deductions are reported per analyst but never counted as collections. A live preview shows how the latest dump is classified.
+3. **Leaderboard.** A podium for the top three with day-over-day rank movement, a per-analyst table (collected, from current, from past due, credits, deductions, open book, overdue), a daily collections trend and drafted commentary.
+4. **Week on week.** Each analyst's last seven days versus the seven before, with the change and rank movement.
+
+The sample files `samples/SAP_Open_AR_YYYY-MM-DD.csv` (one per business day) carry a `Document Type` column with invoices (`DR`), credit memos (`DG`) and deductions (`DA`) so the rules and the credits/deductions split are visible out of the box.
