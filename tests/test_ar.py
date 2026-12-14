@@ -129,11 +129,55 @@ def test_classification_preview_and_collectible_book():
     assert by["invoice"]["collectible"] is True
     assert by["credit"]["collectible"] is False
     assert by["deduction"]["collectible"] is False
-    # Only invoices count toward open AR.
+    # Total AR = the whole amount column (net of the credit memo and deduction): 1000 - 100 - 50 = 850.
     rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="credit_analyst")
-    assert rep["team"]["open"] == 1000
-    assert rep["team"]["credits"] == 100
+    assert rep["team"]["open"] == 850
+    assert rep["team"]["credits"] == 100       # bifurcations reported alongside, not subtracted twice
     assert rep["team"]["deductions"] == 50
+
+
+def test_past_due_detected_even_when_aging_column_is_not_mapped():
+    """Management's rule: past due = anything not current and not future. Even if the aging column
+    was never mapped, the engine discovers it so past due is never silently zero."""
+    df = pd.DataFrame({
+        "Account": ["100", "100", "200", "200"],
+        "Name 1": ["Acme", "Acme", "Globex", "Globex"],
+        "Document Type": ["DR", "DR", "DR", "DR"],
+        "Amount in USD": [1000, 500, 300, 200],
+        "Aging State": ["Current-Future", "Overdue", "91-120", "Not yet due"],
+    })
+    mapping = {"amount": "Amount in USD", "customer_no": "Account", "customer": "Name 1",
+               "doc_type": "Document Type", "default_type": "invoice", "collectible": ["invoice"]}
+    frame, _notes = ar.parse_snapshot(df, mapping, {}, "2026-01-01")
+    # 500 (Overdue) + 300 (91-120) are past due; 1000 + 200 are current/future
+    assert round(frame["past"].sum()) == 800
+    assert round(frame["cur"].sum()) == 1200
+
+
+def test_total_ar_equals_the_whole_amount_column():
+    """Total AR must equal SUM(amount) across every row, netting credits and deductions — so the
+    headline ties to Excel. Here: 1000 + 500 - 120 - 80 = 1300."""
+    df = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 500],
+        ["200", "Globex", "CM1", "DG", "Current", "EU", "P2", -120],
+        ["200", "Globex", "DD1", "DA", "Current", "EU", "P2", -80],
+    ])
+    rep = ar.run([("2026-01-01", df)], _mapping(), _analyst_map())
+    assert round(rep["team"]["open"]) == 1300
+    assert round(sum(r["open"] for r in rep["rows"])) == 1300  # the breakdown ties back to the total
+
+
+def test_leadership_pack_has_every_layout_section():
+    rows = [["100", "Acme", f"I{i}", "DR", "Current" if i % 2 else "Overdue", "NA", f"P{i % 3}", 1000 + i]
+            for i in range(12)]
+    d1 = _snap(rows)
+    d2 = _snap([["100", "Acme", f"I{i}", "DR", "Current", "NA", f"P{i % 3}", 500 + i] for i in range(12)])
+    lead = ar.leadership([("2026-01-01", d1), ("2026-01-02", d2)], _mapping(), _analyst_map())
+    for key in ("overall", "credit_analysts", "trend"):
+        assert lead[key]
+    assert lead["trend"][-1]["open"] is not None
+    assert lead["overall"]["pastdue_pct"] is not None
 
 
 def test_report_survives_cross_day_amount_header_drift():
@@ -234,10 +278,10 @@ def test_reconciliation_ties_total_ar_to_the_raw_amount_column():
     ])
     rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="credit_analyst")
     rec = rep["reconciliation"]
-    # Total AR is the invoice book only
-    assert round(rec["book"]) == 1500 == round(rep["team"]["open"])
-    # the raw amount-column sum nets the credit memo and deduction out
-    assert round(rec["amount_total"]) == 1300
+    # Total AR headline = the whole amount column (nets credit memo + deduction) = SUM(amount) in Excel.
+    assert round(rec["amount_total"]) == 1300 == round(rep["team"]["open"])
+    # the invoice book (collectible subset) is shown as a bifurcation, not as the headline
+    assert round(rec["book"]) == 1500
     # the per-type lines account for every row and sum to the column total
     assert sum(x["rows"] for x in rec["types"]) == rec["total_rows"] == 4
     assert round(sum(x["amount"] for x in rec["types"])) == round(rec["amount_total"])

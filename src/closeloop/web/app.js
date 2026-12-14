@@ -1074,13 +1074,30 @@ async function doUpload(file, period) {
   } catch (e) { toast(e.message, "err"); }
 }
 function exportUrl(kind) {
+  // The leadership export is the whole pack (overall + every breakdown), so it ignores the on-screen
+  // dimension/filters. _t busts any stale cached copy so a fresh upload always re-exports.
   const p = new URLSearchParams();
   if (state.asOf) p.set("as_of", state.asOf);
-  p.set("dimension", state.dimension);
-  if (state.filters.length) p.set("filters", JSON.stringify(state.filters));
+  p.set("_t", Date.now());
   return `/api/workspaces/${state.ws.id}/export.${kind}?${p}`;
 }
-function exportXlsx() { window.location = exportUrl("xlsx"); }
+async function exportXlsx() {
+  try {
+    toast("Building Excel…");
+    const res = await fetch(exportUrl("xlsx"));
+    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.detail || "Export failed"); }
+    const blob = await res.blob();
+    const cd = res.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="?([^"]+)"?/);
+    const name = (m && m[1]) || `AR_leadership_${state.asOf || "today"}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast("Excel downloaded", "good");
+  } catch (e) { toast(e.message, "err"); }
+}
 
 /* ------------------------------------------------------------------ router */
 async function route() {

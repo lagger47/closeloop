@@ -180,8 +180,12 @@ def test_exports(demo_ws, client):
     wid = demo_ws["id"]
     xl = client.get(f"/api/workspaces/{wid}/export.xlsx")
     assert xl.status_code == 200 and xl.content[:2] == b"PK"
-    ht = client.get(f"/api/workspaces/{wid}/export.html", params={"dimension": "region"})
-    assert ht.status_code == 200 and "AR by region" in ht.text
+    assert "AR_leadership" in xl.headers.get("content-disposition", "")
+    ht = client.get(f"/api/workspaces/{wid}/export.html")
+    assert ht.status_code == 200
+    # the leadership report carries every section of the management layout
+    for section in ("Overall", "By credit analyst", "By dispute analyst", "Total AR", "% Collected from Past Due"):
+        assert section in ht.text
 
 
 def test_report_has_buckets_and_baseline(demo_ws, client):

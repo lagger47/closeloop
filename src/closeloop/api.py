@@ -121,22 +121,32 @@ def create_app(db_path: str | None = None) -> FastAPI:
         """The column mapping to apply to this file. A stored mapping is kept, but reconciled
         against the file's actual columns: any role whose stored column is no longer present
         (a new day's export with different headers) is re-detected, so daily ingestion keeps
-        working without the user re-mapping. Rules, collectible set and overrides are preserved."""
-        auto = ar.suggest_mapping(builder.profile(latest_df), info)
+        working without the user re-mapping. Rules, collectible set and overrides are preserved.
+
+        Auto-detection (profile + suggest) is ~0.5s on a 6–8 MB file, so it is computed lazily —
+        only when a stored column is actually missing. On the common daily path (headers unchanged)
+        this returns the stored mapping untouched, keeping every click fast."""
         stored = ws.get("column_map")
-        if not stored:
-            return auto
         cols = {str(c) for c in latest_df.columns}
+        _auto: dict = {}
+
+        def auto() -> dict:
+            if not _auto:
+                _auto.update(ar.suggest_mapping(builder.profile(latest_df), info))
+            return _auto
+
+        if not stored:
+            return auto()
         merged = dict(stored)
         for role in _ROLE_KEYS:
             col = merged.get(role)
             if col and str(col) not in cols:        # stored column missing in this file → re-detect
-                if auto.get(role):
-                    merged[role] = auto[role]
+                if auto().get(role):
+                    merged[role] = auto()[role]
                 else:
                     merged.pop(role, None)
-        if (not merged.get("amount") or str(merged.get("amount")) not in cols) and auto.get("amount"):
-            merged["amount"] = auto["amount"]       # never leave the book unvalued if we can help it
+        if (not merged.get("amount") or str(merged.get("amount")) not in cols) and auto().get("amount"):
+            merged["amount"] = auto()["amount"]     # never leave the book unvalued if we can help it
         return merged
 
     def prepared(wid: str, snaps, mapping: dict, amap: dict) -> tuple:
@@ -467,20 +477,42 @@ def create_app(db_path: str | None = None) -> FastAPI:
         res["period_labels"] = {p: period_label(p) for p in res["periods"]}
         return res
 
+    def leadership(wid: str, as_of: str | None) -> tuple[dict, dict]:
+        """Build the leadership pack (overall + analyst + customer-group, with trend) for export."""
+        ws = ws_or_404(wid)
+        snaps, info = snapshots(wid)
+        if not snaps:
+            raise HTTPException(409, "Upload a daily global AR report to get started.")
+        mapping = mapping_for(ws, dict(snaps)[sorted(dict(snaps))[-1]], info)
+        if not mapping.get("amount"):
+            raise HTTPException(422, "Map the open-amount column before exporting.")
+        amap = analyst_map(wid)
+        try:
+            prep = prepared(wid, snaps, mapping, amap)
+            rep = ar.leadership(snaps, mapping, amap, as_of=as_of,
+                                baseline=ws["settings"].get("baseline"), prepared=prep)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.exception("leadership export failed for %s", wid)
+            raise HTTPException(422, f"Couldn't build the report ({type(exc).__name__}). "
+                                     "Check the column mapping under Columns & rules.") from exc
+        return ws, rep
+
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):
-        ws = ws_or_404(wid)
-        rep = build(wid, as_of, dimension, parse_filters(filters), None)
-        data = ar.to_excel(rep, ws["settings"].get("company_name") or ws["name"])
+        ws, rep = leadership(wid, as_of)
+        company = ws["settings"].get("company_name") or ws["name"]
+        data = ar.to_excel(rep, company, ws["settings"].get("currency", "USD"))
         name = re.sub(r"[^A-Za-z0-9]+", "_", ws["name"]).strip("_") or "ar"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="{name}_AR_{rep["as_of"]}.xlsx"'})
+                        headers={"Content-Disposition": f'attachment; filename="{name}_AR_leadership_{rep["as_of"]}.xlsx"'})
 
     @app.get("/api/workspaces/{wid}/export.html", response_class=HTMLResponse)
     def export_html(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):
-        ws = ws_or_404(wid)
-        rep = build(wid, as_of, dimension, parse_filters(filters), None)
-        return HTMLResponse(ar.to_html(rep, ws["settings"].get("company_name") or ws["name"]))
+        ws, rep = leadership(wid, as_of)
+        company = ws["settings"].get("company_name") or ws["name"]
+        return HTMLResponse(ar.to_html(rep, company, ws["settings"].get("currency", "USD")))
 
     @app.get("/api/workspaces/{wid}/audit")
     def audit(wid: str):

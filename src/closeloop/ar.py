@@ -14,6 +14,8 @@ snapshots + a column mapping + an analyst mapping and returns plain JSON-seriali
 
 from __future__ import annotations
 
+import html as _html
+import re
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -326,25 +328,79 @@ def _refind_amount(df: pd.DataFrame, mapping: dict) -> str | None:
     return best
 
 
+_CUR_FUT_RE = re.compile(r"current|future|not\s*(yet\s*)?due|not\s*overdue|within\s*term|undue|to\s*fall|non[-\s]*overdue", re.I)
+_PASTDUE_RE = re.compile(r"over\s*due|overdue|past\s*due|past-due|arrear|delinquent|late|dpd|\bpdue\b", re.I)
+
+
+def _is_current_text(val: object) -> bool:
+    """A value that means 'current' or 'future' (i.e. NOT past due). Everything else is past due —
+    that is management's rule: past due is whatever is not current and not future."""
+    s = _norm_name(val)
+    if s in ("", "nan", "none", "(blank)", "0"):
+        return True
+    if _PASTDUE_RE.search(s):
+        return False
+    if _CUR_FUT_RE.search(s):
+        return True
+    br = bucket_range(str(val))
+    if br and br[0] is not None:
+        return br[0] < 1
+    try:
+        return float(s.replace(",", "")) <= 0
+    except ValueError:
+        return False
+
+
+def _looks_like_aging(series: pd.Series) -> bool:
+    vals = series.dropna().astype(str).head(300)
+    if not len(vals):
+        return False
+    hits = vals.map(lambda s: bool(_CUR_FUT_RE.search(s)) or bool(_PASTDUE_RE.search(s)) or bool(bucket_range(s)))
+    return bool(hits.mean() > 0.6)
+
+
+def _auto_aging(df: pd.DataFrame) -> tuple[str, str] | None:
+    """Find an aging signal the mapping didn't name, so past due is never silently zero."""
+    for c in df.columns:
+        if _looks_like_aging(df[c]):
+            return (c, "flag")
+    for c in df.columns:
+        if re.search(r"\bday", _norm_name(c)) and _num(df[c]).notna().mean() > 0.6:
+            return (c, "days")
+    for c in df.columns:
+        if re.search(r"due\s*date|due$", _norm_name(c)):
+            return (c, "due")
+    return None
+
+
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
-    flag = _col(df, mapping, "overdue_flag")
-    if flag is not None:
-        t = flag.astype(str).str.strip().str.casefold()
-        return t.str.contains("overdue") | t.str.contains("past")
+    aod = _as_of_date(as_of)
+    # An overdue flag or aging bucket: past due = anything not current and not future.
+    for role in ("overdue_flag", "aging_bucket"):
+        col = _col(df, mapping, role)
+        if col is not None:
+            return ~col.map(_is_current_text)
     days = _col(df, mapping, "days")
     if days is not None:
         return _num(days).fillna(0) > 0
-    bucket = _col(df, mapping, "aging_bucket")
-    if bucket is not None:
-        return bucket.map(lambda b: bool((br := bucket_range(str(b))) and (br[0] or 0) >= 1))
     due = _col(df, mapping, "due_date")
-    aod = _as_of_date(as_of)
     if due is not None and aod:
         d = _dates(due)
         return d.notna() & (d.dt.date < aod)
+    # Nothing mapped — discover an aging-like column rather than report every item as current.
+    auto = _auto_aging(df)
+    if auto is not None:
+        col, kind = auto
+        if kind == "flag":
+            return ~df[col].map(_is_current_text)
+        if kind == "days":
+            return _num(df[col]).fillna(0) > 0
+        if kind == "due" and aod:
+            d = _dates(df[col])
+            return d.notna() & (d.dt.date < aod)
     if not notes:
-        notes.append("No aging column mapped — the whole book is treated as current. Map the Overdue/Current "
-                     "flag, aging bucket, days delinquent or net due date to split current vs past due.")
+        notes.append("No aging column found — the whole book is treated as current, so past due shows as zero. "
+                     "Map the Overdue/Current flag, Aging bucket, Days past due or Net due date under Columns & rules.")
     return pd.Series(False, index=df.index)
 
 
@@ -487,14 +543,16 @@ def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.Dat
     today = _apply_filters(today, filters)
     detail = _apply_filters(detail, filters)
     resolved_detail = _apply_filters(resolved_detail, filters)
-    inv = today if coll_types is None else today[today["type"].isin(coll_types)]
+    # Total AR is the whole amount column — every open item, netting credits and deductions —
+    # so the headline ties to what SUM(amount) gives in Excel. Collected/deductions/credits below
+    # are bifurcations of that same column, reported alongside, never subtracted from the headline.
     ded = today[today["type"] == "deduction"]
     cre = today[today["type"] == "credit"]
     if dimension not in today.columns:
         dimension = "credit_analyst"
 
-    g_open = inv.groupby(dimension).agg(open=("open", "sum"), cur=("cur", "sum"), past=("past", "sum"),
-                                        accounts=("key", "nunique"), customers=("customer_no", "nunique"))
+    g_open = today.groupby(dimension).agg(open=("open", "sum"), cur=("cur", "sum"), past=("past", "sum"),
+                                          accounts=("key", "nunique"), customers=("customer_no", "nunique"))
     g_ded = ded.assign(a=ded["open"].abs()).groupby(dimension)["a"].sum()
     g_cre = cre.assign(a=cre["open"].abs()).groupby(dimension)["a"].sum()
 
@@ -855,95 +913,422 @@ def analyst_report(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, ana
 
 
 # ---------------------------------------------------------------- exports
-_METRIC_COLS = [
-    ("name", "name"), ("open", "Total AR"), ("current", "Current"), ("past_due", "Past due"),
-    ("pastdue_pct", "Past due %"), ("collected", "Collected"), ("collected_pastdue", "Collected (past due)"),
-    ("deductions", "Deductions open"), ("deductions_resolved", "Deductions resolved"),
-    ("credits", "Credit memos"), ("accounts", "Open items"), ("customers", "Customers"),
+# The seven headline metrics for KPI tiles and the trend lines.
+#   key, label, kind ("money"|"pct"), good_direction_is_down
+_LEAD_METRICS = [
+    ("open", "Total AR", "money", None),
+    ("past_due", "Past due", "money", True),
+    ("pastdue_pct", "Past due %", "pct", True),
+    ("collected", "Collected", "money", False),
+    ("collected_pastdue", "Collected from PD", "money", False),
+    ("deductions", "Disputed (open)", "money", True),
+    ("deductions_resolved", "Deductions cleared", "money", False),
+]
+
+# Column layouts match the management ReportLayout exactly.
+_COLS_CREDIT = [
+    ("name", "Credit analyst", "text"), ("open", "Total AR", "money"), ("current", "Current", "money"),
+    ("past_due", "Past due", "money"), ("pastdue_pct", "Past due %", "pct"),
+    ("collected", "Collected", "money"), ("collected_pastdue", "Collected (past due)", "money"),
+    ("collected_pastdue_pct", "% Collected from Past Due", "pct"), ("credits", "Credit memos", "money"),
+    ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
+]
+_COLS_DISPUTE = [
+    ("name", "Dispute analyst", "text"), ("open", "Total AR", "money"), ("current", "Current", "money"),
+    ("deductions", "Deductions open", "money"), ("deductions_resolved", "Deductions resolved", "money"),
+    ("deductions_resolved_pct", "Deduction Resolved %", "pct"), ("credits", "Credit memos", "money"),
+    ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
+]
+_COLS_TREND = [
+    ("date", "Date", "text"), ("open", "Total AR", "money"), ("past_due", "Past due", "money"),
+    ("pastdue_pct", "Past due %", "pct"), ("collected", "Collected", "money"),
+    ("collected_pastdue", "Collected (past due)", "money"),
+    ("collected_pastdue_pct", "% Collected from Past Due", "pct"), ("credits", "Credit memos", "money"),
+    ("deductions", "Disputed Amount", "money"),
 ]
 
 
-def to_excel(report: dict, company: str = "") -> bytes:
+def _derive(d: dict) -> dict:
+    """Add the ratio columns the layout needs: PD%, % collected from past due, deduction-resolved %."""
+    out = dict(d)
+    ov, pv, dv = (d.get("open") or 0), (d.get("past_due") or 0), (d.get("deductions") or 0)
+    if out.get("pastdue_pct") is None:
+        out["pastdue_pct"] = (pv / ov) if ov > 0 else None
+    out["collected_pastdue_pct"] = ((d.get("collected_pastdue") or 0) / pv) if pv > 0 else None
+    out["deductions_resolved_pct"] = ((d.get("deductions_resolved") or 0) / dv) if dv > 0 else None
+    return out
+
+
+def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
+               as_of: str | None = None, baseline: dict | None = None, top: int = 10,
+               prepared: tuple | None = None) -> dict:
+    """The leadership pack, in the management ReportLayout: an overall daily trend, plus credit-analyst,
+    dispute-analyst, plant and top-customer breakdowns — each with the headline metrics. Total AR is the
+    full amount column (net of credits/deductions), so it ties to SUM(amount) in Excel."""
+    dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, notes = prepared or _prepare(snapshots, mapping, analyst_map)
+    as_of = as_of or dates[-1]
+    if as_of not in dates:
+        raise ValueError(f"No snapshot for {as_of}.")
+    idx = dates.index(as_of)
+    baseline = baseline or DEFAULT_BASELINE
+
+    def by(dim: str, limit: int | None = None) -> list[dict]:
+        rows = [_derive(r) for r in aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
+                                              dim, coll_types, None, None, baseline, want_buckets=True)]
+        return rows[:limit] if limit else rows
+
+    def day_totals(d: str) -> dict:
+        return _totals(aggregate(parsed[d], detail_by_day[d], resolved_by_day[d], "credit_analyst",
+                                 coll_types, None, None, baseline, want_buckets=True))
+
+    def present(dim: str) -> bool:
+        return dim in parsed[as_of].columns and parsed[as_of][dim].nunique(dropna=True) > 1
+
+    tot_by_day = {d: day_totals(d) for d in dates}
+    prior = dates[idx - 1] if idx > 0 else None
+    return {
+        "as_of": as_of, "prior": prior, "periods": dates, "notes": notes, "buckets": buckets,
+        "overall": _derive(tot_by_day[as_of]),
+        "overall_prior": _derive(tot_by_day[prior]) if prior else None,
+        "credit_analysts": by("credit_analyst"),
+        "dispute_analysts": by("dispute_analyst") if present("dispute_analyst") else [],
+        "has_dispute": present("dispute_analyst"),
+        "plants": by("plant", 15) if present("plant") else [],
+        "has_plant": present("plant"),
+        "customers": by("customer", top),
+        "customer_groups": by("customer_group", top) if present("customer_group") else [],
+        "has_customer_group": present("customer_group"),
+        "trend": [{"date": d, **_derive(tot_by_day[d])} for d in dates],
+        "aging": _aging(parsed[as_of], mapping, coll_types),
+    }
+
+
+# ---------------------------------------------------------------- inline SVG charts (offline, no libraries)
+_C_AR, _C_PD, _C_COLL, _C_DED = "#2f6df6", "#c0372c", "#1f9d57", "#b5852a"
+_C_GRID, _C_AXIS, _C_INK = "#e7eaf0", "#8a93a3", "#1a2433"
+
+
+def _esc(s) -> str:
+    return _html.escape(str(s))
+
+
+def _nice_money(v, cur) -> str:
+    return money(v, cur) if isinstance(v, (int, float)) else "—"
+
+
+def _svg_trend(trend: list[dict], keys: list[tuple[str, str, str]], cur: str, w: int = 760, h: int = 230) -> str:
+    """Multi-line chart over the trend days. ``keys`` = [(field, colour, label)]."""
+    pts = [t for t in trend]
+    if len(pts) < 2:
+        return "<p class='muted'>Needs at least two days of uploads to trend.</p>"
+    pl, pr, pt_, pb = 62, 16, 16, 28
+    n = len(pts)
+    vals = [t.get(k) or 0 for k, _, _ in keys for t in pts]
+    vmax = max([*vals, 1.0])
+    vmin = min([*vals, 0.0])
+    span = (vmax - vmin) or 1.0
+
+    def xf(i): return pl + (w - pl - pr) * (i / (n - 1))
+    def yf(v): return h - pb - (h - pt_ - pb) * ((v - vmin) / span)
+
+    parts = [f'<svg viewBox="0 0 {w} {h}" width="100%" preserveAspectRatio="xMidYMid meet" role="img">']
+    for gi in range(5):
+        gv = vmin + span * gi / 4
+        gy = yf(gv)
+        parts.append(f'<line x1="{pl}" y1="{gy:.1f}" x2="{w - pr}" y2="{gy:.1f}" stroke="{_C_GRID}" stroke-width="1"/>')
+        parts.append(f'<text x="{pl - 8}" y="{gy + 4:.1f}" text-anchor="end" font-size="11" fill="{_C_AXIS}">{_esc(money(gv, cur))}</text>')
+    for field, color, _label in keys:
+        xy = " ".join(f"{xf(i):.1f},{yf(t.get(field) or 0):.1f}" for i, t in enumerate(pts))
+        parts.append(f'<polyline points="{xy}" fill="none" stroke="{color}" stroke-width="2.5" stroke-linejoin="round"/>')
+        lx, ly = xf(n - 1), yf(pts[-1].get(field) or 0)
+        parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="3.6" fill="{color}"/>')
+    parts.append(f'<text x="{xf(0):.1f}" y="{h - 7}" font-size="11" fill="{_C_AXIS}">{_esc(pts[0]["date"])}</text>')
+    parts.append(f'<text x="{xf(n - 1):.1f}" y="{h - 7}" text-anchor="end" font-size="11" fill="{_C_AXIS}">{_esc(pts[-1]["date"])}</text>')
+    parts.append("</svg>")
+    legend = " ".join(f'<span class="sw" style="background:{c}"></span>{_esc(lb)}' for _, c, lb in keys)
+    return "".join(parts) + f'<div class="legend">{legend}</div>'
+
+
+def _svg_hbars(rows: list[dict], cur: str, value: str = "open", second: str | None = None,
+               w: int = 760, rowh: int = 28, limit: int = 12) -> str:
+    items = [r for r in rows if (r.get(value) or 0) > 0][:limit]
+    if not items:
+        return "<p class='muted'>No values to chart.</p>"
+    h = rowh * len(items) + 6
+    vmax = max((r.get(value) or 0) for r in items) or 1.0
+    pl, pr = 158, 96
+    barw = w - pl - pr
+    parts = [f'<svg viewBox="0 0 {w} {h}" width="100%" preserveAspectRatio="xMidYMid meet" role="img">']
+    for i, r in enumerate(items):
+        y = i * rowh + 3
+        v = r.get(value) or 0
+        bw = barw * v / vmax
+        parts.append(f'<text x="{pl - 8}" y="{y + rowh * 0.6:.0f}" text-anchor="end" font-size="12" fill="{_C_INK}">{_esc(str(r.get("name", ""))[:24])}</text>')
+        parts.append(f'<rect x="{pl}" y="{y}" width="{bw:.1f}" height="{rowh - 11}" rx="3" fill="{_C_AR}"/>')
+        if second:
+            sw = barw * (r.get(second) or 0) / vmax
+            parts.append(f'<rect x="{pl}" y="{y}" width="{sw:.1f}" height="{rowh - 11}" rx="3" fill="{_C_PD}"/>')
+        parts.append(f'<text x="{pl + bw + 6:.1f}" y="{y + rowh * 0.6:.0f}" font-size="11" fill="{_C_AXIS}">{_esc(money(v, cur))}</text>')
+    parts.append("</svg>")
+    leg = f'<div class="legend"><span class="sw" style="background:{_C_AR}"></span>AR'
+    if second:
+        leg += f' <span class="sw" style="background:{_C_PD}"></span>Past due'
+    leg += "</div>"
+    return "".join(parts) + leg
+
+
+def _fmt_cell(v, kind: str, cur: str) -> str:
+    if kind == "pct":
+        return f"{v * 100:.1f}%" if isinstance(v, (int, float)) else "—"
+    if kind == "int":
+        return f"{int(v):,}" if isinstance(v, (int, float)) else "—"
+    if kind == "text":
+        return _esc(v if v is not None else "")
+    return _nice_money(v, cur)
+
+
+def _table(rows: list[dict], cols: list[tuple[str, str, str]], cur: str) -> str:
+    head = "".join(f'<th class="l">{_esc(lbl)}</th>' if kind == "text" else f"<th>{_esc(lbl)}</th>"
+                   for _k, lbl, kind in cols)
+    body = []
+    for r in rows:
+        tds = []
+        for k, _lbl, kind in cols:
+            v = r.get("name") if (k in ("name", "date") and "name" in r) else r.get(k)
+            cls = ' class="l"' if kind == "text" else ""
+            tds.append(f"<td{cls}>{_fmt_cell(v, kind, cur)}</td>")
+        body.append("<tr>" + "".join(tds) + "</tr>")
+    return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
+
+
+def _kpi_cards(overall: dict, prior: dict | None, cur: str) -> str:
+    cards = []
+    for k, lbl, kind, good_down in _LEAD_METRICS:
+        v = overall.get(k)
+        disp = f"{v * 100:.1f}%" if (kind == "pct" and isinstance(v, (int, float))) else _nice_money(v, cur)
+        delta = ""
+        if prior is not None and isinstance(v, (int, float)) and isinstance(prior.get(k), (int, float)):
+            d = v - prior[k]
+            if abs(d) > (0.0005 if kind == "pct" else 0.5):
+                ds = f"{d * 100:+.1f}pp" if kind == "pct" else money(d, cur)
+                cls = "flat" if good_down is None else ("good" if (d < 0) == bool(good_down) else "bad")
+                arrow = "▲" if d > 0 else "▼"
+                delta = f'<span class="delta {cls}">{arrow} {_esc(ds)}</span>'
+        cards.append(f'<div class="kpi"><div class="kpi-l">{_esc(lbl)}</div><div class="kpi-v">{_esc(disp)}</div>{delta}</div>')
+    return f'<div class="kpis">{"".join(cards)}</div>'
+
+
+_EXPORT_CSS = """
+*{box-sizing:border-box}
+body{font:13.5px -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;margin:0;color:#1a2433;background:#fff}
+.wrap{max-width:1000px;margin:0 auto;padding:36px 32px 64px}
+.rpt-head{border-bottom:2px solid #1f3a5f;padding-bottom:14px;margin-bottom:8px}
+.rpt-head h1{font-size:22px;margin:0 0 3px;letter-spacing:-.01em}
+.rpt-head .sub{color:#5b6b82;font-size:13px}
+h2{font-size:15px;margin:30px 0 10px;padding-top:8px;border-top:1px solid #eceef2;color:#1f3a5f;text-transform:uppercase;letter-spacing:.04em}
+.kpis{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin:6px 0 14px}
+.kpi{border:1px solid #e7eaf0;border-radius:9px;padding:9px 10px;background:#fbfcfe}
+.kpi-l{font-size:10.5px;color:#7a8699;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi-v{font-size:16px;font-weight:650;margin-top:3px;font-variant-numeric:tabular-nums}
+.delta{font-size:11px;font-weight:600;display:inline-block;margin-top:2px}
+.delta.good{color:#1f9d57}.delta.bad{color:#c0372c}.delta.flat{color:#8a93a3}
+.card{border:1px solid #eceef2;border-radius:11px;padding:14px 16px;margin:12px 0}
+.card h3{margin:0 0 8px;font-size:13px;color:#43506a}
+table{border-collapse:collapse;width:100%;margin-top:6px;font-variant-numeric:tabular-nums}
+th,td{padding:6px 9px;border-bottom:1px solid #eceef2;text-align:right;white-space:nowrap;font-size:12.5px}
+th{background:#1f3a5f;color:#fff;font-weight:600}
+td.l,th.l{text-align:left}
+tbody tr:nth-child(even){background:#fafbfc}
+.legend{font-size:11.5px;color:#5b6b82;margin-top:6px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:-1px;margin:0 4px 0 10px}
+.sw:first-child{margin-left:0}
+.muted{color:#8a93a3;font-size:12.5px}
+.note{background:#fdf4dc;border:1px solid #9a6700;color:#6b4e00;border-radius:7px;padding:7px 11px;font-size:12px;margin:4px 0}
+.foot{margin-top:28px;color:#9aa3b2;font-size:11px;border-top:1px solid #eceef2;padding-top:10px}
+@media print{.wrap{max-width:none;padding:0 6mm}h2{page-break-after:avoid}.card,table{page-break-inside:avoid}@page{margin:12mm}}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(3,1fr)}}
+"""
+
+
+def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
+    """The leadership report as a printable page (Save as PDF): overall trend, credit-analyst,
+    dispute-analyst, plant and top-customer tables — exactly the ReportLayout — with inline SVG charts.
+    Pure HTML + SVG, no external libraries, opens offline."""
+    cur = currency
+    title = company or "AR leadership report"
+    trend = report.get("trend", [])
+    overall, prior = report.get("overall", {}), report.get("overall_prior")
+    gen = datetime.now().strftime("%Y-%m-%d %H:%M")
+    notes = "".join(f'<div class="note">{_esc(n)}</div>' for n in report.get("notes", []))
+
+    ar_pd = _svg_trend(trend, [("open", _C_AR, "Total AR"), ("past_due", _C_PD, "Past due")], cur)
+    flows = _svg_trend(trend, [("collected", _C_COLL, "Collected"),
+                               ("deductions_resolved", _C_DED, "Deductions cleared")], cur)
+
+    def section(heading: str, rows: list[dict], cols, chart_val: str = "open", second: str | None = "past_due") -> str:
+        if not rows:
+            return ""
+        chart = _svg_hbars(rows, cur, chart_val, second)
+        return (f"<h2>{_esc(heading)}</h2>"
+                f'<div class="card"><h3>{_esc(heading)} — {_esc(cols[1][1])}</h3>{chart}</div>'
+                f"{_table(rows, cols, cur)}")
+
+    disp = section("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE,
+                   "deductions", "deductions_resolved") if report.get("has_dispute") else ""
+    plant = section("By plant", report.get("plants", []), _COLS_CREDIT) if report.get("has_plant") else ""
+    cust = section("Top customers", report.get("customers", []), _COLS_CREDIT)
+    cg = section("By customer group", report.get("customer_groups", []), _COLS_CREDIT) if report.get("has_customer_group") else ""
+
+    return (
+        "<!doctype html><html><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width,initial-scale=1">'
+        f"<title>{_esc(title)} — AR leadership report</title><style>{_EXPORT_CSS}</style></head><body><div class=wrap>"
+        f'<div class="rpt-head"><h1>{_esc(title)}</h1>'
+        f'<div class="sub">AR leadership report · as of <b>{_esc(report.get("as_of", ""))}</b>'
+        f' · {len(report.get("periods", []))} day(s) of history · generated {_esc(gen)}</div></div>'
+        f"{notes}"
+        "<h2>Overall</h2>"
+        f"{_kpi_cards(overall, prior, cur)}"
+        f'<div class="card"><h3>Total AR &amp; past due by day</h3>{ar_pd}</div>'
+        f'<div class="card"><h3>Collected &amp; deductions cleared by day</h3>{flows}</div>'
+        f'<div class="card"><h3>Daily summary (overall)</h3>{_table(trend, _COLS_TREND, cur)}</div>'
+        "<h2>By credit analyst</h2>"
+        f'<div class="card"><h3>Total AR by analyst (past due overlaid)</h3>{_svg_hbars(report.get("credit_analysts", []), cur, "open", "past_due")}</div>'
+        f"{_table(report.get('credit_analysts', []), _COLS_CREDIT, cur)}"
+        f"{disp}{plant}{cg}{cust}"
+        f'<div class="foot">CloseLoop AR · generated {_esc(gen)} · figures in {_esc(cur)}. '
+        "Total AR is the full open-item amount column (net of credit memos and deductions); past due is "
+        "whatever is not current or future; collected and deductions-cleared are the day-on-day drops.</div>"
+        "</div></body></html>")
+
+
+def _xl_value(r: dict, key: str, kind: str):
+    v = r.get("name") if (key in ("name", "date") and "name" in r) else r.get(key)
+    if kind == "text":
+        return "" if v is None else str(v)
+    if kind == "pct":
+        return round(v, 4) if isinstance(v, (int, float)) else None
+    if kind == "int":
+        return int(v) if isinstance(v, (int, float)) else None
+    return v if isinstance(v, (int, float)) else 0
+
+
+def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
+    """The leadership pack as a multi-sheet workbook in the ReportLayout: Summary (overall KPIs + daily
+    trend with a line and a bar chart), then By credit analyst / By dispute analyst / By plant / By
+    customer group / Top customers — each with the right columns and an AR bar chart. Figures are the
+    real values (full precision), Total AR = the whole amount column."""
     import io
 
     from openpyxl import Workbook
+    from openpyxl.chart import BarChart, LineChart, Reference
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    wb = Workbook()
+    cur = currency
     head_fill = PatternFill("solid", fgColor="1F3A5F")
     head_font = Font(color="FFFFFF", bold=True)
-    bold = Font(bold=True)
-    dim_label = report.get("dim_label", report.get("dimension", "Group"))
+    title_font = Font(bold=True, size=14)
+    sub_font = Font(color="5B6B82", size=10)
+    money_fmt, pct_fmt, int_fmt = "#,##0", "0.0%", "#,##0"
+    as_of = report.get("as_of", "")
+    wb = Workbook()
 
-    def sheet(ws, title, rows):
-        ws.title = title
-        ws.append([title])
-        ws["A1"].font = Font(bold=True, size=13)
-        hdr = [lbl if key != "name" else dim_label for key, lbl in _METRIC_COLS]
-        ws.append(hdr)
-        for cell in ws[2]:
-            cell.fill, cell.font, cell.alignment = head_fill, head_font, Alignment(horizontal="center")
-        for r in rows:
-            ws.append([
-                r.get("name"), r.get("open", 0), r.get("current", 0), r.get("past_due", 0),
-                (round(r["pastdue_pct"], 4) if r.get("pastdue_pct") is not None else None),
-                r.get("collected", 0), r.get("collected_pastdue", 0), r.get("deductions", 0),
-                r.get("deductions_resolved", 0), r.get("credits", 0), r.get("accounts", 0), r.get("customers", 0),
-            ])
-        for i, (key, _lbl) in enumerate(_METRIC_COLS, 1):
-            col = get_column_letter(i)
-            ws.column_dimensions[col].width = 22 if key == "name" else 15
-            if key == "pastdue_pct":
-                for cell in ws[col][2:]:
-                    cell.number_format = "0.0%"
-            elif key not in ("name", "accounts", "customers"):
-                for cell in ws[col][2:]:
-                    cell.number_format = "#,##0"
+    def fmt_for(kind):
+        return {"pct": pct_fmt, "int": int_fmt, "text": None}.get(kind, money_fmt)
 
-    sheet(wb.active, f"AR by {dim_label.lower()}", report.get("rows", []))
-    team = report.get("team", {})
-    last = wb.active.max_row + 2
-    wb.active.cell(last, 1, "Team total").font = bold
-    wb.active.cell(last, 2, team.get("open", 0)).number_format = "#,##0"
-    if report.get("customers"):
-        sheet(wb.create_sheet(), "Top customers", report["customers"])
+    def write_table(ws, top_row, cols, rows):
+        for i, (_k, lbl, _kind) in enumerate(cols, 1):
+            c = ws.cell(top_row, i, lbl)
+            c.fill, c.font, c.alignment = head_fill, head_font, Alignment(horizontal="center", wrap_text=True)
+        for ri, r in enumerate(rows, top_row + 1):
+            for ci, (k, _lbl, kind) in enumerate(cols, 1):
+                cell = ws.cell(ri, ci, _xl_value(r, k, kind))
+                if fmt_for(kind):
+                    cell.number_format = fmt_for(kind)
+        ws.column_dimensions["A"].width = 26
+        for ci in range(2, len(cols) + 1):
+            ws.column_dimensions[get_column_letter(ci)].width = 16
+        return top_row + len(rows)  # last data row
+
+    def ar_bar(ws, header_row, last_row, ncols, anchor_col):
+        if last_row <= header_row:
+            return
+        chart = BarChart()
+        chart.type = "bar"
+        chart.title = "Total AR"
+        chart.height = min(2.2 + 0.45 * (last_row - header_row), 18)
+        chart.width = 11
+        chart.add_data(Reference(ws, min_col=2, min_row=header_row, max_row=last_row), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=header_row + 1, max_row=last_row))
+        chart.legend = None
+        ws.add_chart(chart, f"{get_column_letter(ncols + 2)}{header_row}")
+
+    def dim_sheet(name, rows, cols):
+        if not rows:
+            return
+        ws = wb.create_sheet(name[:31])
+        ws.cell(1, 1, f"{company} — {name}").font = title_font
+        ws.cell(2, 1, f"As of {as_of} · figures in {cur}").font = sub_font
+        last = write_table(ws, 4, cols, rows)
+        ws.freeze_panes = ws.cell(5, 1)
+        ar_bar(ws, 4, last, len(cols), len(cols))
+
+    # ---- Summary sheet: overall KPIs + daily trend + charts
+    ws = wb.active
+    ws.title = "Summary"
+    ws.cell(1, 1, f"{company} — AR leadership summary").font = title_font
+    ws.cell(2, 1, f"As of {as_of} · figures in {cur}").font = sub_font
+    ws.cell(4, 1, "Overall").font = Font(bold=True, size=12)
+    overall, prior = report.get("overall", {}) or {}, report.get("overall_prior") or {}
+    for i, lbl in enumerate(("Metric", "Today", "Prior day", "Change"), 1):
+        c = ws.cell(5, i, lbl)
+        c.fill, c.font, c.alignment = head_fill, head_font, Alignment(horizontal="center")
+    srow = 6
+    for k, lbl, kind in _COLS_TREND[1:]:  # same measures as the trend, minus Date
+        ws.cell(srow, 1, lbl)
+        tv, pv = overall.get(k), prior.get(k)
+        f = fmt_for(kind)
+        ws.cell(srow, 2, _xl_value(overall, k, kind)).number_format = f
+        ws.cell(srow, 3, _xl_value(prior, k, kind) if prior else None).number_format = f
+        if isinstance(tv, (int, float)) and isinstance(pv, (int, float)):
+            ws.cell(srow, 4, round(tv - pv, 4) if kind == "pct" else (tv - pv)).number_format = f
+        srow += 1
+    ws.column_dimensions["A"].width = 24
+    for c in "BCD":
+        ws.column_dimensions[c].width = 16
+
+    trend = report.get("trend", [])
+    trow = srow + 2
+    ws.cell(trow - 1, 1, "Daily summary (overall)").font = Font(bold=True, size=12)
+    last = write_table(ws, trow, _COLS_TREND, trend)
+    ws.column_dimensions["A"].width = 14
+    if len(trend) >= 2:
+        line = LineChart()
+        line.title = "Total AR & past due by day"
+        line.height, line.width = 8, 15
+        line.add_data(Reference(ws, min_col=2, min_row=trow, max_row=last), titles_from_data=True)  # Total AR
+        line.add_data(Reference(ws, min_col=3, min_row=trow, max_row=last), titles_from_data=True)  # Past due
+        line.set_categories(Reference(ws, min_col=1, min_row=trow + 1, max_row=last))
+        ws.add_chart(line, f"{get_column_letter(len(_COLS_TREND) + 2)}{trow}")
+        bar = BarChart()
+        bar.title = "Collected by day"
+        bar.height, bar.width = 8, 15
+        bar.add_data(Reference(ws, min_col=5, min_row=trow, max_row=last), titles_from_data=True)  # Collected
+        bar.set_categories(Reference(ws, min_col=1, min_row=trow + 1, max_row=last))
+        bar.legend = None
+        ws.add_chart(bar, f"{get_column_letter(len(_COLS_TREND) + 2)}{trow + 17}")
+
+    dim_sheet("By credit analyst", report.get("credit_analysts", []), _COLS_CREDIT)
+    if report.get("has_dispute"):
+        dim_sheet("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE)
+    if report.get("has_plant"):
+        dim_sheet("By plant", report.get("plants", []), _COLS_CREDIT)
+    if report.get("has_customer_group"):
+        dim_sheet("By customer group", report.get("customer_groups", []), _COLS_CREDIT)
+    dim_sheet("Top customers", report.get("customers", []), _COLS_CREDIT)
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
-
-
-def to_html(report: dict, company: str = "") -> str:
-    cur = (report.get("workspace") or {}).get("currency", "USD")
-    dim_label = report.get("dim_label", "Group")
-
-    def m(v):
-        return money(v, cur) if isinstance(v, (int, float)) else ""
-
-    def pct(v):
-        return f"{v * 100:.1f}%" if isinstance(v, (int, float)) else "—"
-
-    head = "".join(f"<th>{lbl if key != 'name' else dim_label}</th>" for key, lbl in _METRIC_COLS)
-    body = []
-    for r in report.get("rows", []):
-        body.append(
-            "<tr><td class=l>{name}</td><td>{open}</td><td>{cur}</td><td>{past}</td><td>{pp}</td>"
-            "<td>{coll}</td><td>{cpd}</td><td>{ded}</td><td>{dr}</td><td>{cr}</td><td>{ac}</td><td>{cu}</td></tr>".format(
-                name=r.get("name", ""), open=m(r.get("open")), cur=m(r.get("current")), past=m(r.get("past_due")),
-                pp=pct(r.get("pastdue_pct")), coll=m(r.get("collected")), cpd=m(r.get("collected_pastdue")),
-                ded=m(r.get("deductions")), dr=m(r.get("deductions_resolved")), cr=m(r.get("credits")),
-                ac=r.get("accounts", 0), cu=r.get("customers", 0)))
-    title = company or (report.get("workspace") or {}).get("company_name", "CloseLoop AR")
-    team = report.get("team") or {}
-    css = (
-        "body{font:14px system-ui,sans-serif;margin:32px;color:#1a2433}"
-        "h1{font-size:20px}table{border-collapse:collapse;width:100%;margin-top:12px}"
-        "th,td{padding:7px 10px;border-bottom:1px solid #e3e8ef;text-align:right;white-space:nowrap}"
-        "th{background:#1f3a5f;color:#fff;position:sticky;top:0}td.l,th:first-child{text-align:left}"
-        "caption{text-align:left;color:#5b6b82;margin-bottom:6px}")
-    return (
-        f"<!doctype html><meta charset=utf-8><title>{title}</title><style>{css}</style>"
-        f"<h1>{title}</h1><div>AR by {dim_label.lower()} · as of {report.get('as_of', '')}</div>"
-        f"<table><caption>Total AR {m(team.get('open'))} · past due {m(team.get('past_due'))}</caption>"
-        f"<thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>")
 
