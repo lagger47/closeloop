@@ -1,30 +1,35 @@
 # Architecture
 
 ```
-            ┌────────────── web/ (vanilla JS, SVG charts) ──────────────┐
-            │ command centre · tabs per report type · chat · memo · ⌘K │
-            └──────────────────────────┬───────────────────────────────┘
-                                       │ JSON
-┌──────────────────────────────── api.py (FastAPI) ────────────────────────────────┐
-│ upload → detect kind → ingest → store            report → engine | subledger      │
-│ template learn/calibrate/render                  ask / memo → assistant (+ llm)   │
-└───────┬──────────────┬──────────────┬──────────────┬──────────────┬──────────────┘
-   ingest.py      subledger.py     engine.py      template.py    assistant.py ─ llm.py
-   mapping.py     (AR / AP)        checks.py      formulas.py    (offline intents,   (HF router /
-                                   narrative.py                   grounding guard)    local model)
-                          store.py (SQLite, WAL) · export.py (Excel / HTML)
+          ┌──────────────── web/ (vanilla JS, SVG charts) ─────────────────┐
+          │ portfolio home · Overview · Breakdown · Customers · Analyst     │
+          │ mapping · Columns & rules · Daily uploads · filter bar          │
+          └────────────────────────────┬───────────────────────────────────┘
+                                        │ JSON
+┌──────────────────────────────── api.py (FastAPI) ─────────────────────────────┐
+│ upload day → read_any → store snapshot        report(dimension, filters, top_n)│
+│ column mapping get/put (+ preview)            analyst map get/edit/upload       │
+│ periods · export (xlsx / html) · demo seed · portfolio                         │
+└──────────────┬───────────────────────────────┬────────────────────────────────┘
+          ar.py (engine)                    store.py (SQLite, WAL)
+   classify · overdue · daily diffs      workspaces · daily snapshots ·
+   aggregate(dimension) · exports        column map · analyst map · audit
+          │
+   builder.py / ingest.py (tabular read + profiling)   ·   narrative.py (money/pct)
+   engine.py (settings + period labels)                ·   sample_data.py (demo)
 ```
 
 ## Data flow
 
-1. **Ingest.** `ingest.read_table` finds the header row, guesses the delimiter, maps column aliases and parses amounts (parentheses, CR/DR, currency symbols) and periods (many formats, including the filename). Ledger lines are normalised to `period, account_code, account_name, department, amount, budget`. `subledger.detect_kind` routes invoice or bill registers to `ingest_docs` instead.
-2. **Store.** Each workspace keeps lines or docs per period. Re-uploading a month replaces it. Notes, checklist state, mapping overrides, custom KPIs, the learned template and an audit log are stored next to the data.
-3. **Report.** For ledgers, `engine.build_report` detects the sign convention, converts YTD to monthly, maps accounts (`mapping.classify`: rules first, then code ranges, then manual overrides), and computes metrics for current, prior, budget, YTD and trend. It then runs flux (with automatic materiality), robust z-score anomalies, the EBITDA bridge, the forecast, `checks.run_checks`, the checklist and the score. `narrative.generate` writes the commentary. For AR/AP, `subledger.build_subledger_report` produces aging, DSO/DPO, risk scores, the forecast, the allowance and duplicates.
-4. **Template.** `template.learn` assigns column roles and binds each label to a metric, account or formula (synonyms, token-sort and fuzzy match). `calibrate` compares against the report for the template's own month to learn scale and per-row sign, then records the reconciliation rate. `render` fills any month and `to_excel` writes it back in the original layout.
-5. **Assistant.** `answer_offline` maps a question to an intent and returns text plus chart/table specs. With a provider configured, the model only rephrases the facts it is given, and `verify_numbers` rejects any figure that is not in those facts.
+1. **Ingest.** `builder.read_any` finds the header row, guesses the delimiter and reads the file into a DataFrame; `builder.profile` summarises each column. A snapshot is stored verbatim (the raw bytes) under its as-of date, so every view can be recomputed later.
+2. **Map.** `ar.suggest_mapping` assigns a role to each column by its header name (open amount, customer, document type, due date, region, plant, BU, …) and seeds the classification rules. The mapping is saved on the portfolio and editable under **Columns & rules**. A separate **analyst mapping** (customer → credit/dispute analyst) is stored per portfolio and editable or uploadable.
+3. **Parse.** For each day, `ar.parse_snapshot` values the book, splits current vs past due (via the overdue flag, days, aging bucket or due date), classifies every row (first-match rules) and joins the analyst mapping, producing a tidy per-row frame carrying every dimension.
+4. **Diff.** Between consecutive days, `ar._collected` is the drop in the open **invoice** book (split current vs past due by the prior day's aging) and `ar._resolved` is the drop in the open **deduction** book — both attributed to the prior day's owner. No payments feed is needed.
+5. **Aggregate.** `ar.aggregate` rolls the chosen day up by any dimension (stock from today, flows attributed by the prior day), applies filters and top-N, and returns per-group metrics plus team totals, aging, a 30-day trend and a filter-option index. `ar.to_excel` / `ar.to_html` export the current view.
 
 ## Design choices
 
-- **Deterministic first, AI second.** Finance users need every number to trace back to its source, so the LLM is never the source of a figure.
-- **The report is stateless and the workspace holds the state.** Reports are rebuilt on request from stored lines (milliseconds at mid-market sizes), so mapping or settings changes apply to every month immediately.
-- **No frontend build.** One HTML file, one CSS file and one JS file, served by the API. Easy to audit and to deploy.
+- **Collections from the diff.** The only required feed is the daily open-AR report; collections and deduction resolutions are derived, not uploaded.
+- **The report is stateless; the portfolio holds the state.** Views are rebuilt on request from the stored daily snapshots, so a mapping or rule change applies to every day immediately.
+- **Your rules decide classification.** First-match rules over any column (AND/OR) determine invoice vs credit vs deduction vs payment; only invoices count as collectible AR.
+- **No frontend build.** One HTML file, one CSS file and one JS file, served by the API. Easy to audit and to deploy. Everything runs locally.

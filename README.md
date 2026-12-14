@@ -1,68 +1,48 @@
-# CloseLoop
+# CloseLoop AR
 
-**Month-end reporting on autopilot.** Upload your data once. Every month after, send only the new numbers and get the full report back, already checked, explained and laid out the way your team likes it.
+**Your receivables book, in every view that matters.** Upload the global AR report each day. CloseLoop turns it into the management views a CFO, a portfolio leader and a team lead each want — AR by analyst, region, plant and customer, with past-due, collections and deductions — and derives collections and deduction resolutions from the day-on-day change, with no payments feed needed.
 
-CloseLoop covers the reports every finance team runs each month, plus any Excel file you explain to it:
+![AR overview](docs/img/ar-overview.png)
 
-| Report | You upload | You get |
-|---|---|---|
-| **Record to report** | Trial balance or GL export | P&L, balance sheet, KPIs, flux analysis with materiality, anomaly detection, EBITDA bridge, forecast and cash runway, commentary, close checklist |
-| **Receivables** | Open-invoice register | Aging, DSO, customer risk scores, collections forecast from each customer's payment history, bad-debt allowance |
-| **Payables** | Open-bill register | Aging, DPO, payment schedule, duplicate-bill detection |
-| **Bank reconciliation** | Bank statement + GL cash account (CSV/Excel) | Auto-matching (reference, amount + date, batched deposits, description), reconciliation statement, outstanding cheques, deposits in transit, transposition-error detection |
-| **Report Builder (any Excel file)** | Any spreadsheet, e.g. a customer aging, plus a plain-English brief ("Balance is the amount, group by Customer and Sales Rep, flag over 90 days and over credit limit") | Dashboard with KPIs, charts, breakdowns, month-on-month comparison, exceptions and commentary, rebuilt every time you upload the next month. See [docs/DEMO.md](docs/DEMO.md) |
-| **Collections contest** | The daily SAP open-AR dump, with the collections analyst on each row | A daily analyst leaderboard: how much each analyst collected from current vs past due, derived from the day-on-day drop in open balances (no payments feed needed). Podium, day-over-day rank movement, week-on-week comparison, a daily trend and drafted commentary. History stays as you upload each day |
-| **Your own report** | The report your team already makes | CloseLoop learns its layout, checks that it reconciles to the ledger, and rebuilds it every month in the same format |
+## What you get
 
-You don't choose a report type. CloseLoop reads the file's columns and works out what it is.
-
-![Command centre](docs/img/command-centre.png)
-
-## Why it is different
-
-- **One upload, then just the delta.** A workspace remembers history, account mappings, custom KPIs, explanations and sign-offs. Each new month only adds data, and comparisons, trends and checks come from what is already stored.
-- **Bring your own report.** Upload last month's management accounts. CloseLoop finds the columns (actual, prior, budget, variance), matches each line to the ledger, and detects thousands or millions and per-line sign conventions. It then shows that, for example, *15/15 lines reconcile to your October report*. You can download any month in the same layout.
-- **Numbers you can defend.** Every commentary line comes from a computed figure. The optional AI layer is held to the same rule: if a model's draft contains a number that isn't in the data, CloseLoop throws the draft away and shows the verified answer.
-- **A close score, not just a report.** The Close Confidence Score (0–100) is built from data checks, explained variances, reviewed anomalies and the checklist. It tells a controller when the pack is ready to publish.
-- **Filter to a customer or a group.** On any Report Builder dashboard, filter by customer, sales rep, region or any grouping. Pick one or several and the KPIs, charts, commentary and Excel export all recompute for just that selection.
-- **Classify rows by your own rules.** Every team identifies an invoice, credit memo or deduction differently — some by document type alone, others by document type *and* posting key. In the collections contest you set those rules visually (first match wins, with AND/OR conditions on any column), see a live preview of how each day's dump is classified, and only the "collectible" types count toward the book; credits and deductions are reported separately, never counted as collections.
-- **Ask your data.** "Why did EBITDA change?", "Which customers are high risk?", "Any duplicate bills?" Each answer comes with a chart or table, drawn from the same verified numbers.
-- **Command centre.** Every entity and every report type on one screen, each with its score, headline and alerts.
-
-| Month-end close | Ask your data |
+| You upload | You see |
 |---|---|
-| ![Close overview](docs/img/close-overview.png) | ![Ask your data](docs/img/ask-your-data.png) |
-| **My report (learned template)** | **Receivables** |
-| ![My report](docs/img/my-report.png) | ![Receivables](docs/img/receivables.png) |
+| The **global AR report** (one row per open item) each day | **Total AR**, current vs past due, **past-due %**, **collected** (today, split current vs past due), **deductions open** and **deductions resolved** — for the whole book and by any dimension |
+| A **customer → analyst mapping** (credit analyst, dispute analyst, email) | Every customer credited to its analyst; disputes to its dispute analyst. Edit it in the app or upload a new file any time |
 
-## Quick start
+Switch the lens in one click across **credit analyst, dispute analyst, AR owner, team, portfolio leader, region, country, plant, business unit, product group, customer group or customer**. Filter to a region or team and every view recomputes for just that slice; see the **top 5 performers** or **top customers**; drill into customers; export the current view to Excel or a printable report.
 
-```bash
-pip install -e ".[dev]"
-closeloop serve            # http://127.0.0.1:8000
-```
+## The views
 
-Click **Load the demo company**. You get six linked workspaces (close pack, receivables, payables, bank reconciliation, a Report Builder customer aging and a collections contest with ten daily SAP dumps) for a fictional SaaS company, with planted month-end surprises: an unbudgeted legal bill, a hosting cost spike, a missing audit accrual, a distressed customer and a duplicated vendor bill.
+- **Overview (management).** KPI row (Total AR, current, past due + %, collected, collected past due, deductions open/resolved, customers), a 30-day **AR & past-due trend**, **collections by day**, **AR by region**, **aging**, **top analysts** and **top 5 customers**.
+- **Breakdown.** Pick any dimension and get a sortable metric table and a bar chart, with a **top-N** control.
+- **Customers.** Top customers by AR and by past due, plus a full table with past-due %, collected and deductions.
+- **Analyst mapping.** The customer → credit/dispute-analyst table, editable inline or replaceable by upload.
+- **Columns & rules.** Map each column to its role, and set the **row-classification rules** (first match wins, AND/OR conditions on any column) that decide what counts as an invoice, credit memo, deduction or payment — with a live preview. Only invoices count toward the AR book; credits and deductions are reported separately.
+- **Daily uploads.** Every day's file, with row counts and a delete.
 
-To try your own data, run `closeloop demo --out samples` to write example input files, or drop in your own CSV/Excel. Common header names, debit/credit columns, title rows, total rows, parentheses negatives and periods in the filename are all handled.
+## Why it works this way
 
-**Desktop app (own window, no browser, no Python needed to run it):**
+- **Collections from the diff.** Each analyst's collections are the day-on-day drop in their open invoice book, split current vs past due by the prior day's aging. Deduction resolutions are the drop in the open-deduction book. No separate cash-application feed is required — just the open-AR report each day.
+- **Your rules, your numbers.** Teams identify an invoice, credit or deduction differently — some by document type alone, others by document type *and* posting key. You set those rules once, visually, and every metric follows.
+- **One upload a day, everything remembered.** A portfolio keeps its daily snapshots, its column mapping and its analyst mapping. Comparisons and trends come from what is already stored.
 
-Build a single self-contained executable with [PyInstaller](https://pyinstaller.org):
+## Run it
 
-```bash
-pip install -e ".[desktop]"
-pyinstaller --noconfirm packaging/closeloop.spec   # or: ./build_exe.sh  (build_exe.bat on Windows)
-```
+**One click:** run `run.sh` (macOS/Linux) or `run.bat` (Windows). It sets up and opens the app at `http://127.0.0.1:8000`.
 
-This produces `dist/CloseLoop` (`dist/CloseLoop.exe` on Windows) — one file you can copy anywhere and double-click. It starts the server on a private loopback port, keeps data in a per-user folder (`%LOCALAPPDATA%\CloseLoop`), and opens the UI in a native window via [pywebview](https://pywebview.flowrl.com). `closeloop desktop` runs the same window mode from a dev install. Build each platform's binary on that platform.
-
-**Command line, no server:**
+**Or with Python 3.10+:**
 
 ```bash
-closeloop report samples/history_with_budget.csv samples/TB_2026-11.xlsx \
-  --company "Halcyon" --xlsx pack.xlsx --html pack.html
+pip install -e .
+closeloop serve           # web app at http://127.0.0.1:8000
+closeloop demo --out samples   # write demo global-AR-report + analyst-mapping files
 ```
+
+Open the app, click **Load demo data** to explore the demo portfolio, or **New portfolio** and drop in your own daily AR report. Sample files are in [`samples/`](samples/).
+
+**Desktop app / executable:** `closeloop desktop` runs it in its own window; `packaging/closeloop.spec` builds a single self-contained executable with PyInstaller (see `build_exe.sh` / `build_exe.bat`).
 
 **Docker:**
 
@@ -70,37 +50,19 @@ closeloop report samples/history_with_budget.csv samples/TB_2026-11.xlsx \
 docker build -t closeloop . && docker run -p 8000:8000 -v closeloop-data:/data closeloop
 ```
 
-## AI (optional)
+## How your file is read
 
-CloseLoop runs fully offline. Its built-in engine answers questions and writes the memo deterministically. To add a Hugging Face model for more conversational answers and memo rewriting:
+One row per open item, in the layout your ERP exports. CloseLoop auto-detects the columns by their names — `Amount in USD`, `Account`, `Name 1`, `Document Type`, `Net Due Date`, `Overdue / Current-Future`, `Aging Bucket`, `Region`, `Plant`, `BU`, `Product Group`, `Country`, `Customer Group`, `Teams Responsible for Action`, `Portfolio Finance Leader` and more — and you can adjust any of them under **Columns & rules**. Put the date in the file name (e.g. `Global_AR_Report_2026-12-11.csv`) or it is read from the file.
 
-```bash
-export HF_TOKEN=hf_...                                   # uses the HF Inference router
-export CLOSELOOP_HF_MODEL=Qwen/Qwen2.5-7B-Instruct      # optional, this is the default
-# or run a small model locally:
-pip install -e ".[ai]" && export CLOSELOOP_LLM=local     # Qwen/Qwen2.5-0.5B-Instruct
-```
-
-Model output is always checked against the numbers. If it fails the check, the verified engine answer is shown instead, and the UI says which source produced the text.
-
-## Keyboard
-
-`⌘K` command palette · `/` or `⌘J` ask your data · `[` `]` previous/next month · `1`–`9` tabs · `U` upload
-
-## Engineering
-
-- **Stack:** Python 3.10+, FastAPI, pandas, openpyxl and SQLite. The frontend is dependency-free JavaScript with hand-built SVG charts, so there is no build step.
-- **Tests:** 380+ tests, including a Playwright end-to-end walkthrough (`pytest -m e2e`).
-- **CI:** ruff and pytest on Python 3.10–3.13 (`.github/workflows/ci.yml`).
-- **Safety:** the formula language uses a whitelisted AST evaluator (no `eval`). User text is HTML-escaped in exports, and uploads are limited in size.
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+## Development
 
 ```bash
-ruff check . && pytest            # unit + API (+ e2e if Chromium is available)
-pytest --cov=closeloop
+pip install -e ".[dev]"
+pytest -m "not e2e"     # unit + API tests
+pytest -m e2e           # browser walkthrough (needs Playwright + Chromium)
+ruff check .
 ```
 
-## License
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module layout and [docs/DEMO.md](docs/DEMO.md) for a guided tour.
 
-MIT
+Everything runs locally — your data never leaves the machine. No login, no cloud, no telemetry.

@@ -1,7 +1,9 @@
-CloseLoop - month-end reporting on autopilot
-============================================
+CloseLoop AR - receivables, every view
+======================================
 
-You can run CloseLoop two ways. Both keep all your data on your own machine.
+Upload the global AR report each day; see AR by analyst, region, plant and
+customer, with past-due, collections and deductions. All your data stays on
+your own machine.
 
 ----------------------------------------------------------------------
 OPTION A - Build a standalone app (CloseLoop.exe), opens in its own window
@@ -37,18 +39,17 @@ OPTION B - Run it directly (opens in your browser), no build step
    (With Option B, your data is in closeloop.db in this folder.)
 
 Try it:
-  - Click "Load the demo company" to see a close pack, receivables, payables,
-    a bank reconciliation and a Report Builder customer aging.
-  - Aging demo with your own kind of file (full walkthrough in docs/DEMO.md):
-      1. New workspace -> "Any Excel file".
-      2. Drop in samples/Customer_Aging_Oct-26.xlsx. Check the columns, write a brief, click "Build my report".
-      3. Click "Upload month" and drop in samples/Customer_Aging_Nov-26.xlsx: dashboard, comparison, exceptions.
-  - Bank rec: New workspace -> "Bank reconciliation", drop in samples/Bank_Statement_Nov-26.csv
-    and samples/GL_Cash_Nov-26.csv.
-  - Or create a workspace and drop in a file from the samples folder
-    (TB_2026-11.xlsx, history_with_budget.csv, AR_open_items_2026-11.csv, AP_open_items_2026-11.csv).
-  - In the close pack, open the "My report" tab and upload samples/Management_Accounts_Oct-26.xlsx.
-  - Press "/" in any report to ask questions about the data.
+  - Click "Load demo data" to explore a full demo portfolio: AR by analyst,
+    region, plant and customer, with collections and deductions over 10 days.
+  - Or click "New portfolio", then drop in a day's report. Sample files are in
+    the samples folder (Global_AR_Report_2026-12-11.csv and the days before it).
+    Upload a few consecutive days to see collections build up.
+  - Upload the analyst mapping on the "Analyst mapping" tab, or edit it inline
+    (samples/Analyst_Mapping.csv).
+  - On "Columns & rules", adjust how rows are classified into invoice / credit /
+    deduction / payment for your ERP.
+  - Use the filter bar to narrow to a region or team; switch the Breakdown
+    dimension to see any cut; open "Customers" for the top-customer drill-down.
 
 Your data stays on your machine. Nothing is uploaded anywhere.
-See README.md for details and the optional Hugging Face AI setup.
+See README.md and docs/DEMO.md for details.
