@@ -136,6 +136,32 @@ def test_classification_preview_and_collectible_book():
     assert rep["team"]["deductions"] == 50
 
 
+def test_report_survives_cross_day_amount_header_drift():
+    """Daily ERP exports drift: a space in the header, or a renamed amount column on an older
+    day, must not blank the whole dashboard. The latest day's total stays correct either way."""
+    rows = [
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 400],
+    ]
+    clean_day2 = _snap([["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 700]])
+
+    # (a) trailing/casing drift on the older file → matched by folded header, totals unchanged.
+    d1 = _snap(rows).rename(columns={"Amount in USD": " Amount In USD "})
+    rep = ar.run([("2026-01-01", d1), ("2026-01-02", clean_day2)], _mapping(), _analyst_map())
+    assert rep["team"]["open"] == 700  # latest day values correctly, no crash
+
+    # (b) the amount column renamed outright on the older file → re-found by name overlap.
+    d1b = _snap(rows).rename(columns={"Amount in USD": "Open Amount in USD"})
+    rep_b = ar.run([("2026-01-01", d1b), ("2026-01-02", clean_day2)], _mapping(), _analyst_map())
+    assert rep_b["team"]["open"] == 700
+
+    # (c) a day with no amount column at all is skipped with a note, not fatal.
+    broken = _snap(rows).drop(columns=["Amount in USD"])
+    rep_c = ar.run([("2026-01-01", broken), ("2026-01-02", clean_day2)], _mapping(), _analyst_map())
+    assert rep_c["team"]["open"] == 700
+    assert any("skipped" in n for n in rep_c.get("notes", []))
+
+
 def test_collections_split_by_aging_bucket_and_baseline_attainment():
     day1 = _snap([
         ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],

@@ -285,9 +285,45 @@ def _as_of_date(value: str | None) -> date | None:
         return None
 
 
+def _norm_name(s) -> str:
+    """Fold a column header for tolerant matching: drop BOM/nbsp, collapse whitespace, casefold.
+    Daily ERP exports drift on exactly these — 'Amount in USD ' vs 'Amount In USD'."""
+    s = str(s).replace("﻿", "").replace("\xa0", " ")
+    return " ".join(s.split()).casefold()
+
+
+def _resolve_col_name(df: pd.DataFrame, name) -> str | None:
+    """The real column in *this* file that the mapped ``name`` refers to, matching exactly first,
+    then by folded header, so minor header drift between days doesn't lose the column."""
+    if name is None:
+        return None
+    if name in df.columns:
+        return name
+    target = _norm_name(name)
+    for c in df.columns:
+        if _norm_name(c) == target:
+            return c
+    return None
+
+
 def _col(df: pd.DataFrame, mapping: dict, role: str) -> pd.Series | None:
-    name = mapping.get(role)
-    return df[name] if name in df.columns else None
+    name = _resolve_col_name(df, mapping.get(role))
+    return df[name] if name is not None else None
+
+
+def _refind_amount(df: pd.DataFrame, mapping: dict) -> str | None:
+    """Last-resort amount column for a file whose header was renamed outright (not just reskinned):
+    the mostly-numeric column whose header shares the most words with the mapped amount name."""
+    want = mapping.get("amount")
+    if not want:
+        return None
+    want_tokens = set(_norm_name(want).split())
+    best, best_score = None, 0
+    for c in df.columns:
+        score = len(want_tokens & set(_norm_name(c).split()))
+        if score > best_score and _num(df[c]).notna().mean() > 0.6:
+            best, best_score = c, score
+    return best
 
 
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
@@ -327,9 +363,9 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
     past = open_amt.where(overdue, 0.0)
     cur = open_amt.where(~overdue, 0.0)
 
-    cust_no = _key_text(_col(df, mapping, "customer_no")) if mapping.get("customer_no") in df.columns else pd.Series([""] * n, index=df.index)
-    cust_name = _key_text(_col(df, mapping, "customer")) if mapping.get("customer") in df.columns else cust_no
-    doc_no = _key_text(_col(df, mapping, "document_no")) if mapping.get("document_no") in df.columns else None
+    cust_no = _key_text(_col(df, mapping, "customer_no")) if _col(df, mapping, "customer_no") is not None else pd.Series([""] * n, index=df.index)
+    cust_name = _key_text(_col(df, mapping, "customer")) if _col(df, mapping, "customer") is not None else cust_no
+    doc_no = _key_text(_col(df, mapping, "document_no")) if _col(df, mapping, "document_no") is not None else None
 
     data = {"customer_no": cust_no, "customer": cust_name, "open": open_amt, "cur": cur, "past": past,
             "type": classify(df, mapping)}
@@ -619,16 +655,35 @@ _EMPTY_RES = pd.DataFrame(columns=["resolved", *_DIM_KEYS])
 def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None):
     """Parse every snapshot and derive the per-day collected/resolved detail frames."""
     snaps = sorted(snapshots, key=lambda x: x[0])
-    dates = [d for d, _ in snaps]
-    if not dates:
+    if not snaps:
         raise ValueError("No snapshots to report on.")
     parsed: dict[str, pd.DataFrame] = {}
     notes: list[str] = []
     for d, df in snaps:
-        parsed[d], n = parse_snapshot(df, mapping, analyst_map, d)
+        try:
+            frame, n = parse_snapshot(df, mapping, analyst_map, d)
+        except ValueError:
+            # This day's export can't be valued with the shared mapping (its amount header drifted).
+            # Try to re-find the amount column just for this file; if that fails too, skip the day
+            # with a note rather than blanking the whole dashboard.
+            alt = _refind_amount(df, mapping)
+            frame = None
+            if alt:
+                try:
+                    frame, n = parse_snapshot(df, {**mapping, "amount": alt}, analyst_map, d)
+                    n = [*n, f"{d}: read the amount from '{alt}' — its header differed from your other files."]
+                except ValueError:
+                    frame = None
+            if frame is None:
+                notes.append(f"{d}: skipped — couldn't find the open-item amount column in this file.")
+                continue
+        parsed[d] = frame
         for msg in n:
             if msg not in notes:
                 notes.append(msg)
+    if not parsed:
+        raise ValueError("Map the open-amount column (e.g. 'Amount in USD') so the app can value the book.")
+    dates = sorted(parsed)
     coll_types = collectible_set(mapping)
     inv_open = {d: _keyed_open(parsed[d], coll_types) for d in dates}
     ded_open = {d: _keyed_open(parsed[d][parsed[d]["type"] == "deduction"], None) for d in dates}
