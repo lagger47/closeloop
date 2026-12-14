@@ -72,6 +72,14 @@ def _idle(alive) -> None:
         pass
 
 
+def _ensure_std_streams() -> None:
+    """A windowed (no-console) build has sys.stdout/stderr == None, which breaks any library
+    that probes ``stream.isatty()`` (uvicorn's logger does). Point them at a safe sink."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name, None) is None:
+            setattr(sys, name, open(os.devnull, "w"))  # noqa: SIM115
+
+
 def _set_windows_app_id() -> None:
     """Give Windows a stable app identity so the taskbar groups us under our own name and icon."""
     if not sys.platform.startswith("win"):
@@ -89,6 +97,7 @@ def run() -> int:
 
     from .api import create_app
 
+    _ensure_std_streams()
     _set_windows_app_id()
     home = data_dir()
     db_path = str(home / "closeloop.db")
@@ -96,7 +105,10 @@ def run() -> int:
     port = int(os.environ.get("CLOSELOOP_PORT") or _free_port())
     url = f"http://127.0.0.1:{port}/"
 
-    server = uvicorn.Server(uvicorn.Config(create_app(db_path), host="127.0.0.1", port=port, log_level="warning"))
+    # log_config=None skips uvicorn's colourised log setup, which also probes isatty.
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(db_path), host="127.0.0.1", port=port, log_level="warning", log_config=None)
+    )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     if not _wait_until_up(port):
