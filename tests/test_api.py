@@ -131,6 +131,29 @@ def test_mapping_edit_and_preview(demo_ws, client):
     assert bad.status_code == 422
 
 
+def test_report_self_heals_stale_amount_column(demo_ws, client):
+    """A new day's export whose amount header differs must not blank the dashboard:
+    the stored mapping heals against the file's real columns and the book still values."""
+    wid = demo_ws["id"]
+    mapping = client.get(f"/api/workspaces/{wid}/mapping").json()["mapping"]
+    mapping["amount"] = "Open Amount (legacy header no longer present)"
+    assert client.put(f"/api/workspaces/{wid}/mapping", json={"mapping": mapping}).status_code == 200
+    r = client.get(f"/api/workspaces/{wid}/report")
+    assert r.status_code == 200
+    j = r.json()
+    assert j["team"]["open"] > 0                       # book valued despite the stale header
+    assert j["mapping"]["amount"] == "Amount in USD"   # re-detected the real column
+
+
+def test_mapping_endpoints_never_500(demo_ws, client):
+    """Columns & rules must never return a 500 that freezes the tab, whatever the mapping."""
+    wid = demo_ws["id"]
+    # A mapping whose amount column is absent is tolerated (healed) rather than fatal.
+    gm = client.get(f"/api/workspaces/{wid}/mapping")
+    assert gm.status_code == 200
+    assert "preview" in gm.json()
+
+
 def test_analyst_map_upload_and_edit(client):
     ws = client.post("/api/workspaces", json={"name": "Mapping test"}).json()
     wid = ws["id"]

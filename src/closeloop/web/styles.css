@@ -761,6 +761,11 @@ h3.sec { font-size: 15px; margin: 4px 0 10px; }
 .setup-intro { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-bottom: 18px; flex-wrap: wrap; }
 .setup-h { font-size: 22px; letter-spacing: -.02em; margin: 2px 0 6px; }
 .setup-lede { max-width: 640px; font-size: 13.5px; line-height: 1.5; margin: 0; }
+.setup-alert { background: var(--warn-bg); border: 1px solid var(--warn); color: var(--warn);
+  border-radius: var(--r-sm); padding: 11px 14px; font-size: 13.5px; line-height: 1.5; margin-bottom: 16px; }
+.setup-alert b { color: var(--warn); }
+.preview-warn { color: var(--warn); background: var(--warn-bg); border: 1px solid var(--warn);
+  border-radius: var(--r-sm); padding: 10px 13px; font-size: 13px; line-height: 1.5; margin: 0; }
 .setup-det > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
 .setup-det > summary::-webkit-details-marker { display: none; }
 .setup-det > summary h3 { margin: 0; }

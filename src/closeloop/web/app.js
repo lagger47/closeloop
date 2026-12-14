@@ -11,6 +11,7 @@ const state = {
   dimension: "credit_analyst", filters: [], asOf: null, tab: "overview", topN: null,
   analystDim: "credit_analyst", analyst: null, baseline: null,
   explore: null, exMeasure: "open", exCompare: null, exDiff: false,
+  setupNotice: null,
 };
 
 /* ------------------------------------------------------------------ api */
@@ -279,11 +280,15 @@ async function loadReport() {
   try {
     state.report = await getJSON(`/api/workspaces/${ws.id}/report?${params}`);
     state.asOf = state.report.as_of;
+    state.setupNotice = null;
     showView("report");
     renderReport();
   } catch (e) {
-    if (String(e.message).includes("Upload")) { showView("empty"); }
-    else toast(e.message, "err");
+    const msg = String(e.message);
+    if (msg.includes("Upload")) { showView("empty"); }
+    // Any build failure (book can't be valued, stale mapping, odd export) → land on Columns & rules
+    // with a plain banner instead of a blank screen or a bare red toast.
+    else { showSetupShell(msg); }
   }
 }
 
@@ -336,18 +341,45 @@ const TABS = [
   ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
 
+/* Tabs that don't need a built report — they fetch their own data and keep working
+   even when the book can't be valued yet (e.g. the amount column still needs mapping). */
+const SELF_SERVE_TABS = ["setup", "uploads", "mapping"];
+
+function renderTabs() {
+  const tabs = $("#tabs");
+  tabs.innerHTML = TABS.map(([k, lbl]) =>
+    `<button role="tab" data-tab="${k}" aria-selected="${k === state.tab}">${esc(lbl)}</button>`).join("") + `<span class="tab-ink"></span>`;
+  $$("#tabs button").forEach((b) => b.onclick = () => {
+    if (b.dataset.tab !== "analysts") state.analyst = null;
+    state.tab = b.dataset.tab;
+    if (state.report) renderReport();
+    else if (SELF_SERVE_TABS.includes(state.tab)) renderPanel();  // no report yet: stay in setup/uploads
+    else loadReport();                                            // a data tab: retry the build
+  });
+  moveInk();
+}
+
 function renderReport() {
   const r = state.report;
   // period picker
   const sel = $("#period-select");
   sel.innerHTML = r.periods.map((p) => `<option value="${p}"${p === r.as_of ? " selected" : ""}>${esc(r.period_labels[p] || p)}</option>`).join("");
-  // tabs
-  const tabs = $("#tabs");
-  tabs.innerHTML = TABS.map(([k, lbl]) =>
-    `<button role="tab" data-tab="${k}" aria-selected="${k === state.tab}">${esc(lbl)}</button>`).join("") + `<span class="tab-ink"></span>`;
-  $$("#tabs button").forEach((b) => b.onclick = () => { if (b.dataset.tab !== "analysts") state.analyst = null; state.tab = b.dataset.tab; renderReport(); });
-  moveInk();
+  renderTabs();
   renderFilterbar();
+  renderPanel();
+}
+
+/* The book couldn't be valued (almost always: the amount column needs mapping on a new
+   file whose headers we didn't recognise). Rather than a scary error, drop the user on
+   Columns & rules with a plain-language banner so they fix it in one place and carry on. */
+function showSetupShell(msg) {
+  state.report = null;
+  state.setupNotice = msg || "Map the column that holds each open item's amount, then the dashboard builds.";
+  state.tab = "setup";
+  showView("report");
+  const sel = $("#period-select"); if (sel) sel.innerHTML = "";
+  const fb = $("#filterbar"); if (fb) fb.hidden = true;
+  renderTabs();
   renderPanel();
 }
 function moveInk() {
@@ -895,12 +927,15 @@ function renderSetup(data) {
     <select data-role="${role.key}">${colOpts(setupMapping[role.key])}</select></label>`).join("");
   const dtypeOpts = state.meta.types.map((t) =>
     `<option value="${t.type}"${t.type === (setupMapping.default_type || "invoice") ? " selected" : ""}>${esc(t.label)}</option>`).join("");
+  const notice = state.setupNotice
+    ? `<div class="setup-alert"><b>One quick step:</b> ${esc(state.setupNotice)} Pick it under <b>Open item amount</b> below, then <b>Save &amp; apply</b>.</div>` : "";
   panel.innerHTML = `
     <div class="setup-intro">
       <div><p class="eyebrow">Columns &amp; rules</p><h2 class="setup-h">How CloseLoop reads your report</h2>
         <p class="muted setup-lede">Two steps: map the columns that carry each role, then set the rules that decide which rows are collectible invoices versus credits, deductions and payments. Only <b>invoices</b> count toward AR and collections.</p></div>
       <button class="btn btn-primary" id="setup-save">Save &amp; apply</button>
     </div>
+    ${notice}
 
     <div class="card">
       <details class="setup-det"${mapped <= data.roles.filter((r) => r.req).length ? " open" : ""}>
@@ -963,14 +998,20 @@ function renderRules(data) {
 }
 function renderSetupPreview(preview) {
   const host = $("#setup-preview"); if (!host) return;
+  if (preview && preview.error) {       // couldn't classify with this mapping — show why, plainly
+    host.innerHTML = `<p class="preview-warn">${esc(preview.error)}</p>`; return;
+  }
   if (!preview || !preview.types.length) { host.innerHTML = `<p class="muted">Save to see how rows classify.</p>`; return; }
   host.innerHTML = `<div class="chips">${preview.types.map((t) =>
     `<span class="chip ${t.collectible ? "good" : ""}">${esc(t.label)}: ${num(t.rows)} rows · ${money(t.amount, { compact: true })}${t.collectible ? " · counts as AR" : ""}</span>`).join("")}</div>`;
 }
 async function saveSetup() {
+  if (!setupMapping.amount) { toast("Choose the open item amount column first.", "err"); return; }
   try {
     const res = await sendJSON(`/api/workspaces/${state.ws.id}/mapping`, "PUT", { mapping: setupMapping });
     renderSetupPreview(res.preview);
+    if (res.preview && res.preview.error) { toast("Saved, but rows didn't classify — see the preview.", "err"); return; }
+    state.setupNotice = null;
     toast("Mapping saved", "good");
     loadReport();
   } catch (e) { toast(e.message, "err"); }

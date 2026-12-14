@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from datetime import date
@@ -19,6 +20,8 @@ from .engine import period_label
 from .ingest import IngestError
 from .sample_data import COMPANY, generate_analyst_map, generate_ar
 from .store import NotFound, Store
+
+logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
@@ -112,10 +115,29 @@ def create_app(db_path: str | None = None) -> FastAPI:
             info_latest = info
         return snaps, info_latest
 
+    _ROLE_KEYS = [r["key"] for r in ar.ROLES]
+
     def mapping_for(ws: dict, latest_df, info) -> dict:
-        if ws.get("column_map"):
-            return ws["column_map"]
-        return ar.suggest_mapping(builder.profile(latest_df), info)
+        """The column mapping to apply to this file. A stored mapping is kept, but reconciled
+        against the file's actual columns: any role whose stored column is no longer present
+        (a new day's export with different headers) is re-detected, so daily ingestion keeps
+        working without the user re-mapping. Rules, collectible set and overrides are preserved."""
+        auto = ar.suggest_mapping(builder.profile(latest_df), info)
+        stored = ws.get("column_map")
+        if not stored:
+            return auto
+        cols = {str(c) for c in latest_df.columns}
+        merged = dict(stored)
+        for role in _ROLE_KEYS:
+            col = merged.get(role)
+            if col and str(col) not in cols:        # stored column missing in this file → re-detect
+                if auto.get(role):
+                    merged[role] = auto[role]
+                else:
+                    merged.pop(role, None)
+        if (not merged.get("amount") or str(merged.get("amount")) not in cols) and auto.get("amount"):
+            merged["amount"] = auto["amount"]       # never leave the book unvalued if we can help it
+        return merged
 
     def prepared(wid: str, snaps, mapping: dict, amap: dict) -> tuple:
         # Parsing every snapshot into tidy frames + day-on-day diffs (ar._prepare) is the heavy
@@ -170,6 +192,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(404, f"No snapshot for {as_of}.")
         mapping = mapping_for(ws, by_date[periods[-1]], info)
         amap = analyst_map(wid)
+        if not mapping.get("amount"):
+            raise HTTPException(422, "Map the column that holds each open item's amount so the app "
+                                     "can value the book.")
         try:
             prep = prepared(wid, snaps, mapping, amap)
             res = ar.run(snaps, mapping, amap, as_of=as_of,
@@ -177,6 +202,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
                          baseline=ws["settings"].get("baseline"), prepared=prep)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:  # a stale mapping or odd export must never 500 the dashboard
+            logger.exception("report build failed for %s", wid)
+            raise HTTPException(422, "Couldn't read this report with the current column mapping "
+                                     f"({type(exc).__name__}). Open Columns & rules to check the "
+                                     "amount and date columns.") from exc
         cur = ws["settings"].get("currency", "USD")
         co = ws["settings"].get("company_name") or ws["name"]
         src = store.get_snapshot(wid, as_of)
@@ -200,8 +230,16 @@ def create_app(db_path: str | None = None) -> FastAPI:
             return {"types": [], "collectible": None, "total_rows": 0}
         latest_date = sorted(dict(snaps))[-1]
         latest = dict(snaps)[latest_date]
-        frame, _ = ar.parse_snapshot(latest, mapping, analyst_map(wid), latest_date)
-        return ar.preview(frame, mapping)
+        try:
+            frame, _ = ar.parse_snapshot(latest, mapping, analyst_map(wid), latest_date)
+            return ar.preview(frame, mapping)
+        except ValueError as exc:  # e.g. amount column not mapped — surface it, don't 500
+            return {"types": [], "collectible": None, "total_rows": 0, "error": str(exc)}
+        except Exception as exc:  # any parsing edge case must not take the mapping page down
+            logger.exception("preview_mapping failed for %s", wid)
+            return {"types": [], "collectible": None, "total_rows": 0,
+                    "error": f"Could not classify rows with this mapping ({type(exc).__name__}). "
+                             "Check the column mapping below."}
 
     # -------------------------------------------------------------- meta
     @app.get("/api/health")
