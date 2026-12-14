@@ -1,180 +1,142 @@
+"""API tests for the CloseLoop AR app."""
+
+from __future__ import annotations
+
 import io
+import json
 
 import pandas as pd
-from openpyxl import load_workbook
 
-from closeloop.sample_data import write_samples
+from closeloop.sample_data import generate_analyst_map, generate_ar
+
+
+def _csv(df: pd.DataFrame) -> bytes:
+    return df.to_csv(index=False).encode()
 
 
 def test_health_and_meta(client):
-    assert client.get("/api/health").json()["status"] == "ok"
+    assert client.get("/api/health").json()["ok"] is True
     meta = client.get("/api/meta").json()
-    assert any(c["key"] == "revenue" for c in meta["categories"])
-    assert client.get("/").status_code == 200
-    assert client.get("/static/app.js").status_code == 200
+    keys = {d["key"] for d in meta["dimensions"]}
+    assert {"credit_analyst", "dispute_analyst", "region", "plant", "customer"} <= keys
+    assert {t["type"] for t in meta["types"]} >= {"invoice", "credit", "deduction"}
 
 
 def test_workspace_crud(client):
-    ws = client.post("/api/workspaces", json={"name": "Acme"}).json()
-    assert ws["n_periods"] == 0
-    assert client.get("/api/workspaces").json()[0]["id"] == ws["id"]
-    r = client.patch(f"/api/workspaces/{ws['id']}", json={"name": "Acme UK", "settings": {"currency": "GBP"}})
-    assert r.json()["name"] == "Acme UK" and r.json()["settings"]["currency"] == "GBP"
-    assert client.patch(f"/api/workspaces/{ws['id']}", json={"settings": {"bogus": 1}}).status_code == 422
-    assert client.get(f"/api/workspaces/{ws['id']}/report").status_code == 409
-    assert client.delete(f"/api/workspaces/{ws['id']}").status_code == 204
-    assert client.get(f"/api/workspaces/{ws['id']}").status_code == 404
-    assert client.post("/api/workspaces", json={"name": ""}).status_code == 422
-
-
-def test_month_by_month_flow(client, tmp_path):
-    """The core promise: upload history once, then just send the new month."""
-    hist, latest = write_samples(tmp_path)
-    ws = client.post("/api/workspaces", json={"name": "Halcyon"}).json()
+    ws = client.post("/api/workspaces", json={"name": "EMEA AR", "currency": "EUR"}).json()
+    assert ws["kind"] == "ar" and ws["settings"]["currency"] == "EUR"
     wid = ws["id"]
-    up = client.post(f"/api/workspaces/{wid}/upload", files={"file": (hist.name, hist.read_bytes(), "text/csv")}).json()
-    assert len(up["periods"]) == 12 and up["sign_convention"] == "tb"
-    assert client.get(f"/api/workspaces/{wid}/report").json()["period"] == "2026-10"
-
-    up2 = client.post(f"/api/workspaces/{wid}/upload", files={"file": (latest.name, latest.read_bytes())}).json()
-    assert up2["periods"] == ["2026-11"]
-    assert "debit" in up2["column_map"]
-    rep = client.get(f"/api/workspaces/{wid}/report").json()
-    assert rep["period"] == "2026-11" and rep["comparatives"]["prior"] == "2026-10"
-    assert rep["comparatives"]["has_budget"]
-
-    # re-upload replaces, does not duplicate
-    client.post(f"/api/workspaces/{wid}/upload", files={"file": (latest.name, latest.read_bytes())})
-    assert len(client.get(f"/api/workspaces/{wid}/periods").json()) == 13
-    rep2 = client.get(f"/api/workspaces/{wid}/report").json()
-    assert rep2["metrics"]["current"]["revenue"] == rep["metrics"]["current"]["revenue"]
-    actions = [a["action"] for a in client.get(f"/api/workspaces/{wid}/audit").json()]
-    assert "period.replaced" in actions
+    assert client.get(f"/api/workspaces/{wid}").json()["name"] == "EMEA AR"
+    client.patch(f"/api/workspaces/{wid}", json={"name": "EMEA Receivables"})
+    assert client.get(f"/api/workspaces/{wid}").json()["name"] == "EMEA Receivables"
+    assert client.delete(f"/api/workspaces/{wid}").status_code == 204
+    assert client.get(f"/api/workspaces/{wid}").status_code == 404
 
 
-def test_upload_errors(client, demo_ws):
+def test_demo_seeds_snapshots_mapping_and_analysts(demo_ws, client):
     wid = demo_ws["id"]
-    r = client.post(f"/api/workspaces/{wid}/upload", files={"file": ("x.csv", b"foo,bar\n1,2\n")})
-    assert r.status_code == 422
-    r = client.post(f"/api/workspaces/{wid}/upload", files={"file": ("x.csv", b"Account,Amount\n4000,-5\n")},
-                    data={"period": "bad"})
-    assert r.status_code == 422
-    r = client.post(f"/api/workspaces/{wid}/upload", files={"file": ("x.csv", b"Account,Amount\n4000,-5\n")},
-                    data={"period": "March 2027"})
-    assert r.json()["periods"] == ["2027-03"]
+    assert demo_ws["kind"] == "ar"
+    assert demo_ws["n_periods"] == 10
+    assert client.get(f"/api/workspaces/{wid}/analysts").json()["count"] == 24
+    mp = client.get(f"/api/workspaces/{wid}/mapping").json()
+    assert mp["mapping"]["amount"] == "Amount in USD"
 
 
-def test_enhance_endpoints(client, demo_ws):
+def test_report_dimensions_filters_and_top_n(demo_ws, client):
     wid = demo_ws["id"]
-    accts = client.get(f"/api/workspaces/{wid}/accounts").json()
-    assert len(accts) == 35
-    # remap legal fees into R&D and watch the P&L move
-    assert client.put(f"/api/workspaces/{wid}/mapping/6400", json={"category": "opex", "subcategory": "rnd"}).json()["ok"]
-    rep = client.get(f"/api/workspaces/{wid}/report").json()
-    assert rep["metrics"]["current"]["opex_rnd"] > 40000
-    assert client.put(f"/api/workspaces/{wid}/mapping/6400", json={"category": "bogus"}).status_code == 422
-    client.put(f"/api/workspaces/{wid}/mapping/6400", json={"category": None})
-    assert client.get(f"/api/workspaces/{wid}/report").json()["metrics"]["current"]["opex_rnd"] == 0
-
-    k = client.post(f"/api/workspaces/{wid}/kpis", json={"name": "GM", "formula": "gross_profit / revenue", "format": "pct"})
-    assert k.status_code == 201
-    assert client.post(f"/api/workspaces/{wid}/kpis", json={"name": "x", "formula": "import os"}).status_code == 422
-    rep = client.get(f"/api/workspaces/{wid}/report").json()
-    assert rep["custom_kpis"][0]["value"] == rep["metrics"]["current"]["gross_margin"]
-    assert client.delete(f"/api/workspaces/{wid}/kpis/{k.json()['id']}").status_code == 204
-    assert client.delete(f"/api/workspaces/{wid}/kpis/999").status_code == 404
-
-    before = rep["score"]["value"]
-    assert client.put(f"/api/workspaces/{wid}/notes/2026-11/6400", json={"text": "Litigation settlement"}).status_code == 200
-    assert client.put(f"/api/workspaces/{wid}/checklist/2026-11/bank_rec", json={"done": True}).status_code == 200
-    assert client.put(f"/api/workspaces/{wid}/checklist/2026-11/tb_review", json={"done": True}).status_code == 422
-    rep = client.get(f"/api/workspaces/{wid}/report").json()
-    assert rep["score"]["value"] > before
-    legal = next(a for a in rep["accounts"] if a["code"] == "6400")
-    assert legal["note"]["text"] == "Litigation settlement"
-    # clearing a note removes it
-    client.put(f"/api/workspaces/{wid}/notes/2026-11/6400", json={"text": "  "})
-    rep = client.get(f"/api/workspaces/{wid}/report").json()
-    assert next(a for a in rep["accounts"] if a["code"] == "6400")["note"] == {}
-
-
-def test_period_navigation_and_delete(client, demo_ws):
-    wid = demo_ws["id"]
-    assert client.get(f"/api/workspaces/{wid}/report?period=2026-06").json()["period"] == "2026-06"
-    assert client.get(f"/api/workspaces/{wid}/report?period=2030-01").status_code == 422
-    assert client.get(f"/api/workspaces/{wid}/report?period=nope").status_code == 422
-    assert client.delete(f"/api/workspaces/{wid}/periods/2026-11").status_code == 204
-    assert client.get(f"/api/workspaces/{wid}").json()["latest_period"] == "2026-10"
-    assert client.delete(f"/api/workspaces/{wid}/periods/2026-11").status_code == 404
-
-
-def test_exports(client, demo_ws):
-    wid = demo_ws["id"]
-    x = client.get(f"/api/workspaces/{wid}/export.xlsx")
-    assert x.status_code == 200 and "attachment" in x.headers["content-disposition"]
-    wb = load_workbook(io.BytesIO(x.content))
-    assert {"Summary", "P&L", "Balance sheet", "Flux analysis", "Anomalies", "Account detail", "Trend",
-            "Controls"} <= set(wb.sheetnames)
-    h = client.get(f"/api/workspaces/{wid}/export.html?period=2026-10")
-    assert h.status_code == 200 and "October 2026" in h.text and "<script" not in h.text
-
-
-def test_html_export_escapes_user_text(client, demo_ws):
-    wid = demo_ws["id"]
-    client.put(f"/api/workspaces/{wid}/notes/2026-11/6400", json={"text": "<script>alert(1)</script>"})
-    h = client.get(f"/api/workspaces/{wid}/export.html").text
-    assert "<script>alert" not in h and "&lt;script&gt;" in h
-
-
-def test_unknown_workspace_404s(client):
-    for path in ["/report", "/periods", "/accounts", "/kpis", "/audit", "/export.xlsx"]:
-        assert client.get(f"/api/workspaces/nope{path}").status_code == 404
-
-
-def test_upload_pl_only_natural(client):
-    wid = client.post("/api/workspaces", json={"name": "Shop"}).json()["id"]
-    df = pd.DataFrame({"Account": ["Sales", "Cost of goods sold", "Rent"], "Amount": [1000, 400, 100]})
-    r = client.post(f"/api/workspaces/{wid}/upload", files={"file": ("pl_2026-04.csv", df.to_csv(index=False).encode())})
-    assert r.json()["sign_convention"] == "natural"
-    rep = client.get(f"/api/workspaces/{wid}/report").json()
-    assert rep["metrics"]["current"]["ebitda"] == 500
-
-
-def test_ap_duplicate_note_round_trip_and_checklist(client):
-    wid = client.post("/api/demo?kind=ap").json()["id"]
     r = client.get(f"/api/workspaces/{wid}/report").json()
-    dup = r["duplicates"][0]
-    assert dup["note"] == {}
-    assert not next(c for c in r["checklist"] if c["key"] == "duplicates")["done"]
-    ok = client.put(f"/api/workspaces/{wid}/notes/{r['period']}/dup:{dup['id']}", json={"text": "Voided B1144"})
-    assert ok.status_code == 200
+    assert r["dimension"] == "credit_analyst"
+    assert r["team"]["open"] > 0 and 0 <= r["team"]["pastdue_pct"] <= 1
+    assert len(r["trend"]["points"]) == 10
+    assert r["has_prior"] is True
+    # region view, top 2
+    r2 = client.get(f"/api/workspaces/{wid}/report", params={"dimension": "region", "top_n": 2}).json()
+    assert len(r2["rows"]) == 2
+    assert r2["rows"][0]["open"] >= r2["rows"][1]["open"]
+    # filter to one region narrows the team total
+    f = json.dumps([{"column": "region", "op": "in", "value": [r2["rows"][0]["name"]]}])
+    r3 = client.get(f"/api/workspaces/{wid}/report", params={"dimension": "credit_analyst", "filters": f}).json()
+    assert r3["team"]["open"] <= r["team"]["open"]
+    assert abs(r3["team"]["open"] - r2["rows"][0]["open"]) < 1.0
+
+
+def test_customers_and_aging_present(demo_ws, client):
+    r = client.get(f"/api/workspaces/{demo_ws['id']}/report", params={"dimension": "customer"}).json()
+    assert r["rows"] and r["customers"]
+    assert len(r["aging"]) >= 2
+
+
+def test_upload_detects_date_and_appends_snapshot(client):
+    ws = client.post("/api/workspaces", json={"name": "Manual"}).json()
+    wid = ws["id"]
+    snaps = generate_ar(days=2)
+    for day, df in snaps:
+        res = client.post(f"/api/workspaces/{wid}/upload",
+                          files={"file": (f"Global_AR_Report_{day}.csv", _csv(df), "text/csv")})
+        assert res.status_code == 200, res.text
+        assert res.json()["period"] == day
+    assert client.get(f"/api/workspaces/{wid}").json()["n_periods"] == 2
     r = client.get(f"/api/workspaces/{wid}/report").json()
-    assert r["duplicates"][0]["note"]["text"] == "Voided B1144"
-    assert next(c for c in r["checklist"] if c["key"] == "duplicates")["done"]
+    assert r["as_of"] == snaps[-1][0]
+    assert r["team"]["collected"] >= 0
 
 
-def test_portfolio_lists_every_kind(client):
-    for k in ("ledger", "ar", "ap"):
-        client.post(f"/api/demo?kind={k}")
-    client.post("/api/workspaces", json={"name": "Empty"})
-    p = client.get("/api/portfolio").json()
-    assert sorted(x["kind"] for x in p if not x.get("empty")) == ["ap", "ar", "ledger"]
-    assert any(x.get("empty") for x in p)
-    assert all(0 <= x["score"]["value"] <= 100 for x in p if not x.get("empty"))
+def test_mapping_edit_and_preview(demo_ws, client):
+    wid = demo_ws["id"]
+    mp = client.get(f"/api/workspaces/{wid}/mapping").json()
+    mapping = mp["mapping"]
+    out = client.put(f"/api/workspaces/{wid}/mapping", json={"mapping": mapping}).json()
+    assert out["ok"] is True
+    labels = {t["type"]: t for t in out["preview"]["types"]}
+    assert labels["invoice"]["collectible"] is True
+    assert labels["deduction"]["collectible"] is False
+    # amount is required
+    bad = client.put(f"/api/workspaces/{wid}/mapping", json={"mapping": {"customer_no": "Account"}})
+    assert bad.status_code == 422
 
 
-def test_group_rollup_combines_ar_and_ap_into_cash_outlook(client):
-    for k in ("ledger", "ar", "ap"):
-        client.post(f"/api/demo?kind={k}")
-    [g] = client.get("/api/group").json()
-    assert g["currency"] == "USD" and len(g["entities"]) == 3
-    assert g["has_ledger"] and g["has_ar"] and g["has_ap"]
-    w = g["weeks"]
-    assert abs(sum(x["inflow"] - x["outflow"] for x in w) - g["net_4w"]) < 0.01
-    assert abs(w[-1]["cumulative"] - g["net_4w"]) < 0.01
-    assert abs(g["ending_cash_4w"] - (g["cash"] + g["net_4w"])) < 0.01
-    assert g["headline"].startswith("Group:")
+def test_analyst_map_upload_and_edit(client):
+    ws = client.post("/api/workspaces", json={"name": "Mapping test"}).json()
+    wid = ws["id"]
+    amap = generate_analyst_map()
+    res = client.post(f"/api/workspaces/{wid}/analysts/upload",
+                      files={"file": ("Analyst_Mapping.csv", _csv(amap), "text/csv")})
+    assert res.status_code == 200 and res.json()["count"] == 24
+    rows = client.get(f"/api/workspaces/{wid}/analysts").json()["rows"]
+    rows[0]["credit_analyst"] = "New Owner"
+    client.put(f"/api/workspaces/{wid}/analysts", json={"rows": rows})
+    back = client.get(f"/api/workspaces/{wid}/analysts").json()["rows"]
+    assert any(r["credit_analyst"] == "New Owner" for r in back)
 
 
-def test_group_empty(client):
-    assert client.get("/api/group").json() == []
+def test_periods_delete(demo_ws, client):
+    wid = demo_ws["id"]
+    ps = client.get(f"/api/workspaces/{wid}/periods").json()
+    assert len(ps) == 10 and ps[0]["label"]
+    assert client.delete(f"/api/workspaces/{wid}/periods/{ps[0]['period']}").status_code == 204
+    assert len(client.get(f"/api/workspaces/{wid}/periods").json()) == 9
+
+
+def test_exports(demo_ws, client):
+    wid = demo_ws["id"]
+    xl = client.get(f"/api/workspaces/{wid}/export.xlsx")
+    assert xl.status_code == 200 and xl.content[:2] == b"PK"
+    ht = client.get(f"/api/workspaces/{wid}/export.html", params={"dimension": "region"})
+    assert ht.status_code == 200 and "AR by region" in ht.text
+
+
+def test_portfolio(demo_ws, client):
+    pf = client.get("/api/portfolio").json()
+    assert pf["workspaces"] and pf["workspaces"][0]["open"] > 0
+
+
+def test_report_needs_data(client):
+    ws = client.post("/api/workspaces", json={"name": "Empty"}).json()
+    assert client.get(f"/api/workspaces/{ws['id']}/report").status_code == 409
+
+
+def test_bad_file_is_rejected(client):
+    ws = client.post("/api/workspaces", json={"name": "Junk"}).json()
+    res = client.post(f"/api/workspaces/{ws['id']}/upload",
+                      files={"file": ("empty.csv", io.BytesIO(b"").read(), "text/csv")})
+    assert res.status_code == 422

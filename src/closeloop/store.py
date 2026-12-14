@@ -1,9 +1,8 @@
-"""SQLite persistence. One file, zero setup, safe to back up.
+"""SQLite persistence for CloseLoop AR. One file, zero setup, safe to back up.
 
-A *workspace* is a reusable report template: it remembers the ledger history,
-the column layout of the first upload, account-mapping overrides, custom KPIs,
-variance commentary, checklist progress and an audit trail. Each month the user
-only uploads the new file.
+A *workspace* holds one AR portfolio: its daily global-AR-report snapshots (the raw uploaded files, kept so
+the views can be recomputed any time), the column mapping + classification rules learned from the first
+upload, the customer -> analyst mapping, workspace settings and an audit trail.
 """
 
 from __future__ import annotations
@@ -15,72 +14,27 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-import pandas as pd
-
 from .engine import DEFAULT_SETTINGS
-from .ingest import LINE_COLUMNS
 
-KINDS = ("ledger", "ar", "ap", "custom", "bank_rec", "collections")
+KINDS = ("ar",)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL,
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, kind TEXT,
     settings TEXT NOT NULL DEFAULT '{}', column_map TEXT
-);
-CREATE TABLE IF NOT EXISTS lines (
-    workspace_id TEXT NOT NULL, period TEXT NOT NULL, account_code TEXT NOT NULL,
-    account_name TEXT, department TEXT NOT NULL DEFAULT '', amount REAL NOT NULL, budget REAL,
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS ix_lines_ws_period ON lines(workspace_id, period);
-CREATE TABLE IF NOT EXISTS docs (
-    workspace_id TEXT NOT NULL, period TEXT NOT NULL, counterparty TEXT NOT NULL, doc_no TEXT,
-    doc_date TEXT, due_date TEXT, amount REAL NOT NULL, open_amount REAL, paid_date TEXT,
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS ix_docs_ws_period ON docs(workspace_id, period);
-CREATE TABLE IF NOT EXISTS templates (
-    workspace_id TEXT PRIMARY KEY, name TEXT, spec TEXT NOT NULL, created_at TEXT NOT NULL,
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS datasets (
     workspace_id TEXT NOT NULL, period TEXT NOT NULL, filename TEXT NOT NULL, content BLOB NOT NULL,
     info TEXT, uploaded_at TEXT NOT NULL, PRIMARY KEY (workspace_id, period),
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS rec_files (
-    workspace_id TEXT NOT NULL, period TEXT NOT NULL, side TEXT NOT NULL, filename TEXT NOT NULL,
-    content BLOB NOT NULL, uploaded_at TEXT NOT NULL, PRIMARY KEY (workspace_id, period, side),
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS recipes (
-    workspace_id TEXT PRIMARY KEY, recipe TEXT NOT NULL, brief TEXT, updated_at TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS analyst_map (
+    workspace_id TEXT PRIMARY KEY, data TEXT NOT NULL, filename TEXT, rows INTEGER, updated_at TEXT NOT NULL,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, period TEXT NOT NULL,
     filename TEXT, uploaded_at TEXT NOT NULL, row_count INTEGER, warnings TEXT,
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS mapping_overrides (
-    workspace_id TEXT NOT NULL, account_code TEXT NOT NULL, category TEXT NOT NULL, subcategory TEXT,
-    PRIMARY KEY (workspace_id, account_code),
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS custom_kpis (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, name TEXT NOT NULL,
-    formula TEXT NOT NULL, format TEXT NOT NULL DEFAULT 'number', polarity INTEGER NOT NULL DEFAULT 1,
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS notes (
-    workspace_id TEXT NOT NULL, period TEXT NOT NULL, account_code TEXT NOT NULL,
-    text TEXT NOT NULL, author TEXT, updated_at TEXT NOT NULL,
-    PRIMARY KEY (workspace_id, period, account_code),
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS checklist (
-    workspace_id TEXT NOT NULL, period TEXT NOT NULL, task_key TEXT NOT NULL, done INTEGER NOT NULL,
-    updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, period, task_key),
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS audit (
@@ -109,14 +63,6 @@ class Store:
         if path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(workspaces)")}
-        self._conn.executescript(
-            "DROP VIEW IF EXISTS ws_periods; CREATE VIEW ws_periods AS "
-            "SELECT workspace_id, period FROM lines UNION SELECT workspace_id, period FROM docs "
-            "UNION SELECT workspace_id, period FROM datasets UNION SELECT workspace_id, period FROM rec_files;")
-        if "kind" not in cols:  # migrate v1 databases
-            self._conn.execute("ALTER TABLE workspaces ADD COLUMN kind TEXT")
-            self._conn.commit()
 
     @contextmanager
     def tx(self):
@@ -132,34 +78,33 @@ class Store:
         self._conn.close()
 
     # ------------------------------------------------------------- workspaces
-    def create_workspace(self, name: str, settings: dict | None = None, kind: str | None = None) -> dict:
+    def create_workspace(self, name: str, settings: dict | None = None, kind: str = "ar") -> dict:
         name = (name or "").strip()
         if not name:
             raise ValueError("Workspace name is required.")
+        if kind not in KINDS:
+            raise ValueError("Workspace type must be one of: " + ", ".join(KINDS) + ".")
         wid = uuid.uuid4().hex[:12]
         st = {**DEFAULT_SETTINGS, "company_name": name, **(settings or {})}
         with self.tx() as c:
-            if kind not in (None, *KINDS):
-                raise ValueError("Workspace type must be one of: " + ", ".join(KINDS) + ".")
-            c.execute("INSERT INTO workspaces (id, name, created_at, settings, kind) VALUES (?,?,?,?,?)",
-                      (wid, name, _now(), json.dumps(st), kind))
+            c.execute("INSERT INTO workspaces (id, name, created_at, kind, settings) VALUES (?,?,?,?,?)",
+                      (wid, name, _now(), kind, json.dumps(st)))
             self._audit(c, wid, "workspace.created", name)
         return self.get_workspace(wid)
 
     def list_workspaces(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                """SELECT w.*, (SELECT COUNT(DISTINCT period) FROM ws_periods l WHERE l.workspace_id = w.id) AS n_periods,
-                          (SELECT MAX(period) FROM ws_periods l WHERE l.workspace_id = w.id) AS latest_period
-                   FROM workspaces w ORDER BY created_at DESC"""
-            ).fetchall()
+                """SELECT w.*, (SELECT COUNT(*) FROM datasets d WHERE d.workspace_id = w.id) AS n_periods,
+                          (SELECT MAX(period) FROM datasets d WHERE d.workspace_id = w.id) AS latest_period
+                   FROM workspaces w ORDER BY created_at DESC""").fetchall()
         return [self._ws(r) for r in rows]
 
     def get_workspace(self, wid: str) -> dict:
         with self._lock:
             r = self._conn.execute(
-                """SELECT w.*, (SELECT COUNT(DISTINCT period) FROM ws_periods l WHERE l.workspace_id = w.id) AS n_periods,
-                          (SELECT MAX(period) FROM ws_periods l WHERE l.workspace_id = w.id) AS latest_period
+                """SELECT w.*, (SELECT COUNT(*) FROM datasets d WHERE d.workspace_id = w.id) AS n_periods,
+                          (SELECT MAX(period) FROM datasets d WHERE d.workspace_id = w.id) AS latest_period
                    FROM workspaces w WHERE id = ?""", (wid,)).fetchone()
         if not r:
             raise NotFound(wid)
@@ -167,17 +112,10 @@ class Store:
 
     @staticmethod
     def _ws(r: sqlite3.Row) -> dict:
-        return {"id": r["id"], "name": r["name"], "created_at": r["created_at"],
+        return {"id": r["id"], "name": r["name"], "created_at": r["created_at"], "kind": r["kind"] or "ar",
                 "settings": {**DEFAULT_SETTINGS, **json.loads(r["settings"] or "{}")},
                 "column_map": json.loads(r["column_map"]) if r["column_map"] else None,
-                "n_periods": r["n_periods"], "latest_period": r["latest_period"], "kind": r["kind"]}
-
-    def set_kind(self, wid: str, kind: str) -> None:
-        if kind not in KINDS:
-            raise ValueError("Workspace type must be one of: " + ", ".join(KINDS) + ".")
-        with self.tx() as c:
-            c.execute("UPDATE workspaces SET kind = ? WHERE id = ?", (kind, wid))
-            self._audit(c, wid, "workspace.type", kind)
+                "n_periods": r["n_periods"], "latest_period": r["latest_period"]}
 
     def update_workspace(self, wid: str, name: str | None = None, settings: dict | None = None) -> dict:
         ws = self.get_workspace(wid)
@@ -198,78 +136,17 @@ class Store:
         with self.tx() as c:
             c.execute("DELETE FROM workspaces WHERE id = ?", (wid,))
 
-    # ------------------------------------------------------------- data
-    def save_lines(self, wid: str, lines: pd.DataFrame, filename: str, warnings: list[str],
-                   column_map: dict | None = None) -> list[str]:
-        """Replace data for every period present in ``lines`` (re-uploading a month
-        is a correction, not a duplicate)."""
-        ws = self.get_workspace(wid)
-        periods = sorted(lines["period"].unique().tolist())
-        recs = [
-            (wid, r.period, str(r.account_code), "" if pd.isna(r.account_name) else str(r.account_name),
-             "" if pd.isna(r.department) else str(r.department), float(r.amount),
-             None if pd.isna(r.budget) else float(r.budget))
-            for r in lines[LINE_COLUMNS].itertuples(index=False)
-        ]
+    # ------------------------------------------------------------- column mapping + rules
+    def set_column_map(self, wid: str, column_map: dict) -> None:
+        self.get_workspace(wid)
         with self.tx() as c:
-            for p in periods:
-                replaced = c.execute("DELETE FROM lines WHERE workspace_id = ? AND period = ?", (wid, p)).rowcount
-                n = int((lines["period"] == p).sum())
-                c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
-                          "VALUES (?,?,?,?,?,?)", (wid, p, filename, _now(), n, json.dumps(warnings)))
-                self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{p} from {filename} ({n} rows)")
-            c.executemany("INSERT INTO lines VALUES (?,?,?,?,?,?,?)", recs)
-            if column_map and not ws["column_map"]:
-                c.execute("UPDATE workspaces SET column_map = ? WHERE id = ?", (json.dumps(column_map), wid))
-        return periods
+            c.execute("UPDATE workspaces SET column_map = ? WHERE id = ?", (json.dumps(column_map), wid))
+            self._audit(c, wid, "mapping.saved", "")
 
-    def get_lines(self, wid: str) -> pd.DataFrame:
-        self.get_workspace(wid)
-        with self._lock:
-            df = pd.read_sql_query(
-                "SELECT period, account_code, account_name, department, amount, budget FROM lines "
-                "WHERE workspace_id = ? ORDER BY period, account_code", self._conn, params=(wid,))
-        df["budget"] = df["budget"].astype("float64")
-        return df
-
-    def save_docs(self, wid: str, docs: pd.DataFrame, filename: str, warnings: list[str]) -> list[str]:
-        self.get_workspace(wid)
-        periods = sorted(docs["period"].unique().tolist())
-
-        def d(x):
-            return None if x is None or (isinstance(x, float) and pd.isna(x)) else str(x)[:10]
-
-        def f(x):
-            return None if x is None or pd.isna(x) else float(x)
-
-        recs = [(wid, r.period, str(r.counterparty), "" if pd.isna(r.doc_no) else str(r.doc_no), d(r.doc_date),
-                 d(r.due_date), float(r.amount), f(r.open_amount), d(r.paid_date)) for r in docs.itertuples(index=False)]
-        with self.tx() as c:
-            for p in periods:
-                replaced = c.execute("DELETE FROM docs WHERE workspace_id = ? AND period = ?", (wid, p)).rowcount
-                n = int((docs["period"] == p).sum())
-                c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
-                          "VALUES (?,?,?,?,?,?)", (wid, p, filename, _now(), n, json.dumps(warnings)))
-                self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{p} from {filename} ({n} rows)")
-            c.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?)", recs)
-        return periods
-
-    def get_docs(self, wid: str) -> pd.DataFrame:
-        from datetime import date as _date
-
-        self.get_workspace(wid)
-        with self._lock:
-            df = pd.read_sql_query("SELECT period, counterparty, doc_no, doc_date, due_date, amount, open_amount, paid_date "
-                                   "FROM docs WHERE workspace_id = ? ORDER BY period, doc_date", self._conn, params=(wid,))
-        for c in ("doc_date", "due_date", "paid_date"):
-            df[c] = df[c].map(lambda x: _date.fromisoformat(x) if isinstance(x, str) and x else None).astype(object)
-        df["open_amount"] = df["open_amount"].astype("float64")
-        return df
-
-    # ------------------------------------------------------------- report builder datasets
-    def save_dataset(self, wid: str, period: str, filename: str, content: bytes, info: dict, rows: int,
-                     warnings: list[str]) -> None:
-        """Keep the raw file: the builder re-reads it whenever the recipe changes."""
+    # ------------------------------------------------------------- daily snapshots
+    def save_snapshot(self, wid: str, period: str, filename: str, content: bytes, info: dict, rows: int,
+                      warnings: list[str]) -> None:
+        """Store one day's raw global-AR-report file (re-uploading a date replaces it)."""
         self.get_workspace(wid)
         with self.tx() as c:
             replaced = c.execute("DELETE FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
@@ -277,71 +154,26 @@ class Store:
                       (wid, period, filename, content, json.dumps(info, default=str), _now()))
             c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
                       "VALUES (?,?,?,?,?,?)", (wid, period, filename, _now(), rows, json.dumps(warnings)))
-            self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{period} from {filename} ({rows} rows)")
+            self._audit(c, wid, "snapshot.replaced" if replaced else "snapshot.loaded",
+                        f"{period} from {filename} ({rows} rows)")
 
-    def get_dataset(self, wid: str, period: str) -> dict | None:
+    def get_snapshot(self, wid: str, period: str) -> dict | None:
         with self._lock:
-            r = self._conn.execute("SELECT * FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).fetchone()
+            r = self._conn.execute("SELECT * FROM datasets WHERE workspace_id = ? AND period = ?",
+                                   (wid, period)).fetchone()
         if not r:
             return None
         return {"period": r["period"], "filename": r["filename"], "content": bytes(r["content"]),
                 "info": json.loads(r["info"] or "{}"), "uploaded_at": r["uploaded_at"]}
 
-    def get_all_datasets(self, wid: str) -> list[dict]:
-        """Every stored dataset for a workspace, oldest period first (used by the daily contest)."""
+    def get_all_snapshots(self, wid: str) -> list[dict]:
+        """Every stored snapshot for a workspace, oldest date first."""
         self.get_workspace(wid)
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM datasets WHERE workspace_id = ? ORDER BY period", (wid,)).fetchall()
         return [{"period": r["period"], "filename": r["filename"], "content": bytes(r["content"]),
                  "info": json.loads(r["info"] or "{}"), "uploaded_at": r["uploaded_at"]} for r in rows]
-
-    def save_rec_file(self, wid: str, period: str, side: str, filename: str, content: bytes, rows: int,
-                      warnings: list[str]) -> None:
-        """Bank reconciliation inputs: one bank statement and one GL cash file per period."""
-        if side not in ("bank", "gl"):
-            raise ValueError("side must be bank or gl")
-        self.get_workspace(wid)
-        with self.tx() as c:
-            replaced = c.execute("DELETE FROM rec_files WHERE workspace_id = ? AND period = ? AND side = ?",
-                                 (wid, period, side)).rowcount
-            c.execute("INSERT INTO rec_files VALUES (?,?,?,?,?,?)", (wid, period, side, filename, content, _now()))
-            c.execute("INSERT INTO uploads (workspace_id, period, filename, uploaded_at, row_count, warnings) "
-                      "VALUES (?,?,?,?,?,?)", (wid, period, filename, _now(), rows, json.dumps(warnings)))
-            label = "bank statement" if side == "bank" else "GL cash"
-            self._audit(c, wid, "period.replaced" if replaced else "period.loaded", f"{period} {label} from {filename} ({rows} rows)")
-
-    def get_rec_files(self, wid: str, period: str) -> dict[str, dict]:
-        with self._lock:
-            rows = self._conn.execute("SELECT * FROM rec_files WHERE workspace_id = ? AND period = ?", (wid, period)).fetchall()
-        return {r["side"]: {"filename": r["filename"], "content": bytes(r["content"]), "uploaded_at": r["uploaded_at"]}
-                for r in rows}
-
-    def save_recipe(self, wid: str, recipe: dict, brief: str | None = None) -> None:
-        with self.tx() as c:
-            c.execute("INSERT OR REPLACE INTO recipes VALUES (?,?,?,?)", (wid, json.dumps(recipe), brief, _now()))
-            self._audit(c, wid, "recipe.saved", (brief or "")[:200])
-
-    def get_recipe(self, wid: str) -> dict | None:
-        with self._lock:
-            r = self._conn.execute("SELECT recipe, brief, updated_at FROM recipes WHERE workspace_id = ?", (wid,)).fetchone()
-        return None if not r else {"recipe": json.loads(r["recipe"]), "brief": r["brief"], "updated_at": r["updated_at"]}
-
-    # ------------------------------------------------------------- templates
-    def save_template(self, wid: str, name: str, spec: dict) -> None:
-        with self.tx() as c:
-            c.execute("INSERT OR REPLACE INTO templates VALUES (?,?,?,?)", (wid, name, json.dumps(spec), _now()))
-            self._audit(c, wid, "template.saved", name)
-
-    def get_template(self, wid: str) -> dict | None:
-        with self._lock:
-            r = self._conn.execute("SELECT name, spec, created_at FROM templates WHERE workspace_id = ?", (wid,)).fetchone()
-        return None if not r else {"name": r["name"], "created_at": r["created_at"], **json.loads(r["spec"])}
-
-    def delete_template(self, wid: str) -> None:
-        with self.tx() as c:
-            c.execute("DELETE FROM templates WHERE workspace_id = ?", (wid,))
-            self._audit(c, wid, "template.deleted", "")
 
     def list_periods(self, wid: str) -> list[dict]:
         self.get_workspace(wid)
@@ -350,92 +182,33 @@ class Store:
                 """SELECT u.period, u.filename, u.uploaded_at, u.row_count, u.warnings FROM uploads u
                    JOIN (SELECT period, MAX(id) AS mid FROM uploads WHERE workspace_id = ? GROUP BY period) x
                      ON u.id = x.mid
-                   WHERE u.period IN (SELECT DISTINCT period FROM ws_periods WHERE workspace_id = ?)
+                   WHERE u.period IN (SELECT period FROM datasets WHERE workspace_id = ?)
                    ORDER BY u.period""", (wid, wid)).fetchall()
         return [{"period": r["period"], "filename": r["filename"], "uploaded_at": r["uploaded_at"],
                  "row_count": r["row_count"], "warnings": json.loads(r["warnings"] or "[]")} for r in rows]
 
-    def period_warnings(self, wid: str, period: str) -> list[str]:
-        for p in self.list_periods(wid):
-            if p["period"] == period:
-                return p["warnings"]
-        return []
-
     def delete_period(self, wid: str, period: str) -> None:
         with self.tx() as c:
-            n = c.execute("DELETE FROM lines WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
-            n += c.execute("DELETE FROM docs WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
-            n += c.execute("DELETE FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
-            n += c.execute("DELETE FROM rec_files WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount
-            if not n:
+            if not c.execute("DELETE FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount:
                 raise NotFound(period)
-            self._audit(c, wid, "period.deleted", period)
+            self._audit(c, wid, "snapshot.deleted", period)
 
-    # ------------------------------------------------------------- mapping
-    def get_overrides(self, wid: str) -> dict[str, dict]:
-        with self._lock:
-            rows = self._conn.execute("SELECT * FROM mapping_overrides WHERE workspace_id = ?", (wid,)).fetchall()
-        return {r["account_code"]: {"category": r["category"], "subcategory": r["subcategory"]} for r in rows}
-
-    def set_override(self, wid: str, code: str, category: str | None, subcategory: str | None = None) -> None:
+    # ------------------------------------------------------------- analyst mapping
+    def save_analyst_map(self, wid: str, data: dict, filename: str | None = None) -> None:
         self.get_workspace(wid)
         with self.tx() as c:
-            if category is None:
-                c.execute("DELETE FROM mapping_overrides WHERE workspace_id = ? AND account_code = ?", (wid, code))
-                self._audit(c, wid, "mapping.reset", code)
-            else:
-                c.execute("INSERT OR REPLACE INTO mapping_overrides VALUES (?,?,?,?)", (wid, code, category, subcategory))
-                self._audit(c, wid, "mapping.set", f"{code} -> {category}{'/' + subcategory if subcategory else ''}")
+            c.execute("INSERT OR REPLACE INTO analyst_map VALUES (?,?,?,?,?)",
+                      (wid, json.dumps(data), filename, len(data), _now()))
+            self._audit(c, wid, "analyst_map.saved", f"{len(data)} customers from {filename or 'editor'}")
 
-    # ------------------------------------------------------------- custom KPIs
-    def list_kpis(self, wid: str) -> list[dict]:
+    def get_analyst_map(self, wid: str) -> dict:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM custom_kpis WHERE workspace_id = ? ORDER BY id", (wid,)).fetchall()
-        return [{"id": r["id"], "name": r["name"], "formula": r["formula"], "format": r["format"],
-                 "polarity": r["polarity"]} for r in rows]
-
-    def add_kpi(self, wid: str, name: str, formula: str, fmt: str = "number", polarity: int = 1) -> dict:
-        self.get_workspace(wid)
-        with self.tx() as c:
-            cur = c.execute("INSERT INTO custom_kpis (workspace_id, name, formula, format, polarity) VALUES (?,?,?,?,?)",
-                            (wid, name, formula, fmt, polarity))
-            self._audit(c, wid, "kpi.added", f"{name} = {formula}")
-            kid = cur.lastrowid
-        return {"id": kid, "name": name, "formula": formula, "format": fmt, "polarity": polarity}
-
-    def delete_kpi(self, wid: str, kid: int) -> None:
-        with self.tx() as c:
-            if not c.execute("DELETE FROM custom_kpis WHERE workspace_id = ? AND id = ?", (wid, kid)).rowcount:
-                raise NotFound(kid)
-            self._audit(c, wid, "kpi.deleted", str(kid))
-
-    # ------------------------------------------------------------- notes / checklist
-    def get_notes(self, wid: str, period: str) -> dict[str, dict]:
-        with self._lock:
-            rows = self._conn.execute("SELECT * FROM notes WHERE workspace_id = ? AND period = ?", (wid, period)).fetchall()
-        return {r["account_code"]: {"text": r["text"], "author": r["author"], "updated_at": r["updated_at"]} for r in rows}
-
-    def set_note(self, wid: str, period: str, code: str, text: str, author: str | None = None) -> None:
-        self.get_workspace(wid)
-        text = (text or "").strip()
-        with self.tx() as c:
-            if not text:
-                c.execute("DELETE FROM notes WHERE workspace_id = ? AND period = ? AND account_code = ?", (wid, period, code))
-            else:
-                c.execute("INSERT OR REPLACE INTO notes VALUES (?,?,?,?,?,?)", (wid, period, code, text, author, _now()))
-            self._audit(c, wid, "note.saved", f"{period} {code}")
-
-    def get_checklist(self, wid: str, period: str) -> dict[str, bool]:
-        with self._lock:
-            rows = self._conn.execute("SELECT task_key, done FROM checklist WHERE workspace_id = ? AND period = ?",
-                                      (wid, period)).fetchall()
-        return {r["task_key"]: bool(r["done"]) for r in rows}
-
-    def set_checklist(self, wid: str, period: str, key: str, done: bool) -> None:
-        self.get_workspace(wid)
-        with self.tx() as c:
-            c.execute("INSERT OR REPLACE INTO checklist VALUES (?,?,?,?,?)", (wid, period, key, int(done), _now()))
-            self._audit(c, wid, "checklist." + ("done" if done else "reopened"), f"{period} {key}")
+            r = self._conn.execute("SELECT data, filename, rows, updated_at FROM analyst_map WHERE workspace_id = ?",
+                                   (wid,)).fetchone()
+        if not r:
+            return {}
+        return {"data": json.loads(r["data"]), "filename": r["filename"], "rows": r["rows"],
+                "updated_at": r["updated_at"]}
 
     # ------------------------------------------------------------- audit
     def _audit(self, c: sqlite3.Connection, wid: str, action: str, detail: str = "") -> None:

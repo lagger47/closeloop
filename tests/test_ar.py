@@ -1,0 +1,149 @@
+"""Tests for the multi-dimensional AR analytics engine (ar.py)."""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from closeloop import ar
+
+
+def _mapping():
+    return {
+        "amount": "Amount in USD", "customer_no": "Account", "customer": "Name 1",
+        "document_no": "Document Number", "doc_type": "Document Type",
+        "overdue_flag": "Overdue / Current-Future", "region": "Region", "plant": "Plant",
+        "default_type": "invoice", "collectible": ["invoice"],
+        "rules": [
+            {"label": "Credit memo", "type": "credit", "match": "any",
+             "when": [{"column": "Document Type", "op": "in", "value": ["DG"]}]},
+            {"label": "Deduction", "type": "deduction", "match": "any",
+             "when": [{"column": "Document Type", "op": "in", "value": ["DA"]}]},
+            {"label": "Payment", "type": "payment", "match": "any",
+             "when": [{"column": "Document Type", "op": "in", "value": ["DZ"]}]},
+        ],
+    }
+
+
+def _analyst_map():
+    return {
+        "100": {"customer_no": "100", "customer": "Acme", "credit_analyst": "Alice",
+                "dispute_analyst": "Dana", "email": "a@x.com"},
+        "200": {"customer_no": "200", "customer": "Globex", "credit_analyst": "Bob",
+                "dispute_analyst": "Dana", "email": "b@x.com"},
+    }
+
+
+def _snap(rows):
+    cols = ["Account", "Name 1", "Document Number", "Document Type",
+            "Overdue / Current-Future", "Region", "Plant", "Amount in USD"]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def test_credit_analyst_rollup_splits_current_and_past_due():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 400],
+        ["200", "Globex", "INV3", "DR", "Overdue", "EU", "P2", 600],
+    ])
+    rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="credit_analyst")
+    rows = {r["name"]: r for r in rep["rows"]}
+    assert rows["Alice"]["open"] == 1400
+    assert rows["Alice"]["past_due"] == 400
+    assert abs(rows["Alice"]["pastdue_pct"] - 400 / 1400) < 1e-9
+    assert rows["Bob"]["open"] == 600
+    assert rows["Bob"]["past_due"] == 600
+    assert rep["team"]["open"] == 2000
+    assert rep["team"]["past_due"] == 1000
+
+
+def test_collection_is_the_day_on_day_drop_attributed_to_the_prior_owner():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 400],
+    ])
+    day2 = _snap([  # INV2 fully paid, INV1 partially
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 700],
+    ])
+    rep = ar.run([("2026-01-01", day1), ("2026-01-02", day2)], _mapping(), _analyst_map(),
+                 dimension="credit_analyst")
+    row = {r["name"]: r for r in rep["rows"]}["Alice"]
+    assert row["collected"] == 700  # 300 off INV1 (current) + 400 INV2 (past due)
+    assert row["collected_pastdue"] == 400
+    assert row["collected_current"] == 300
+    assert rep["has_prior"] is True
+
+
+def test_deductions_resolved_is_the_drop_in_the_open_deduction_book():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "DED1", "DA", "Current", "NA", "P1", -300],
+        ["200", "Globex", "DED2", "DA", "Current", "EU", "P2", -200],
+    ])
+    day2 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["200", "Globex", "DED2", "DA", "Current", "EU", "P2", -200],  # DED1 resolved
+    ])
+    rep = ar.run([("2026-01-01", day1), ("2026-01-02", day2)], _mapping(), _analyst_map(),
+                 dimension="dispute_analyst")
+    row = {r["name"]: r for r in rep["rows"]}["Dana"]
+    assert row["deductions"] == 200  # DED2 still open (positive magnitude)
+    assert row["deductions_resolved"] == 300  # DED1 drop
+    assert rep["team"]["deductions"] == 200
+    assert rep["team"]["deductions_resolved"] == 300
+
+
+def test_dimension_switch_and_top_n():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["200", "Globex", "INV2", "DR", "Overdue", "EU", "P2", 600],
+        ["200", "Globex", "INV3", "DR", "Current", "EU", "P3", 300],
+    ])
+    rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="region")
+    names = {r["name"] for r in rep["rows"]}
+    assert names == {"NA", "EU"}
+    top = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="plant", top_n=1)
+    assert len(top["rows"]) == 1
+    assert top["rows"][0]["name"] == "P1"  # biggest open
+
+
+def test_filters_narrow_the_book():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["200", "Globex", "INV2", "DR", "Overdue", "EU", "P2", 600],
+    ])
+    rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="credit_analyst",
+                 filters=[{"column": "region", "op": "in", "value": ["EU"]}])
+    assert rep["team"]["open"] == 600
+    assert {r["name"] for r in rep["rows"]} == {"Bob"}
+
+
+def test_classification_preview_and_collectible_book():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "CR1", "DG", "Current", "NA", "P1", -100],
+        ["100", "Acme", "DED1", "DA", "Current", "NA", "P1", -50],
+    ])
+    frame, _ = ar.parse_snapshot(day1, _mapping(), _analyst_map(), "2026-01-01")
+    pv = ar.preview(frame, _mapping())
+    by = {r["type"]: r for r in pv["types"]}
+    assert by["invoice"]["collectible"] is True
+    assert by["credit"]["collectible"] is False
+    assert by["deduction"]["collectible"] is False
+    # Only invoices count toward open AR.
+    rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="credit_analyst")
+    assert rep["team"]["open"] == 1000
+    assert rep["team"]["credits"] == 100
+    assert rep["team"]["deductions"] == 50
+
+
+def test_analyst_map_parsing_handles_float_customer_numbers_and_dispute_fallback():
+    df = pd.DataFrame({
+        "Customer": [19000000.0, 19000001],
+        "Credit Analyst": ["Alice", "Bob"],
+        "Dispute Analyst": ["Dana", None],
+        "Analyst Email": ["a@x.com", "b@x.com"],
+    })
+    m = ar.parse_analyst_map(df)
+    assert m["19000000"]["credit_analyst"] == "Alice"
+    assert m["19000000"]["dispute_analyst"] == "Dana"
+    assert m["19000001"]["dispute_analyst"] == "Bob"  # falls back to credit analyst
