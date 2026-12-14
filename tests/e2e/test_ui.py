@@ -1,11 +1,117 @@
-"""Browser end-to-end walkthrough (placeholder; rebuilt with the AR dashboard UI).
+"""Browser end-to-end walkthrough of the CloseLoop AR dashboard.
 
 Run with:  pytest -m e2e
+Skipped automatically when Playwright or Chromium is not available.
 """
+import os
+import socket
+import threading
+import time
+
 import pytest
+
+pw = pytest.importorskip("playwright.sync_api")
+uvicorn = pytest.importorskip("uvicorn")
+
+from closeloop.api import create_app  # noqa: E402
 
 pytestmark = pytest.mark.e2e
 
 
-def test_placeholder():
-    pytest.skip("AR dashboard e2e is rebuilt after the UI work")
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    port = _free_port()
+    db = tmp_path_factory.mktemp("e2e") / "e2e.db"
+    app = create_app(str(db))
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    srv = uvicorn.Server(config)
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}"
+    srv.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def page(server):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        exe = os.environ.get("CHROMIUM_PATH", "/opt/pw-browsers/chromium")
+        try:
+            browser = p.chromium.launch()
+        except Exception:
+            if not os.path.exists(exe):
+                pytest.skip("Chromium not available")
+            browser = p.chromium.launch(executable_path=exe, args=["--headless", "--no-sandbox"])
+        pg = browser.new_page(viewport={"width": 1380, "height": 1000})
+        errors = []
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg._cl_errors = errors
+        yield pg
+        browser.close()
+
+
+def test_full_walkthrough(page, server):
+    page.goto(server, wait_until="networkidle")
+    page.click("#btn-demo")
+    page.wait_for_selector(".kpi-value", timeout=20000)
+
+    # Overview KPIs present
+    kpis = page.locator(".kpi-label").all_inner_texts()
+    assert "Total AR" in kpis and "Past due" in kpis and "Deductions resolved" in kpis
+    assert page.locator(".hchart svg").count() >= 2  # trend + bars
+
+    # Breakdown: switch dimension to region
+    page.click('#tabs button[data-tab="breakdown"]')
+    page.wait_for_selector("#dim-pick")
+    page.check('#dim-pick input[value="region"]', force=True)
+    page.wait_for_selector(".data-table")
+    assert page.locator(".data-table tbody tr").count() >= 2
+
+    # Filter to one region narrows the book
+    page.click('#tabs button[data-tab="overview"]')
+    page.wait_for_selector(".filterbar .fdim-btn")
+    page.click(".filterbar .fdim-btn")
+    page.wait_for_selector(".fdim-pop input")
+    page.check(".fdim-pop input", force=True)
+    page.wait_for_selector("#filterbar .chip.sel")
+    page.click("#fb-clear")
+    page.wait_for_selector("#filterbar .chip.sel", state="detached")
+
+    # Customers drill-down
+    page.click('#tabs button[data-tab="customers"]')
+    page.wait_for_selector(".data-table.amap", state="detached")
+    page.wait_for_selector(".data-table tbody tr")
+
+    # Analyst mapping editable table
+    page.click('#tabs button[data-tab="analysts"]')
+    page.wait_for_selector(".data-table.amap tbody tr")
+
+    # Columns & rules preview
+    page.click('#tabs button[data-tab="setup"]')
+    page.wait_for_selector("#rules .rule")
+    page.wait_for_selector("#setup-preview .chip")
+
+    # Daily uploads history
+    page.click('#tabs button[data-tab="uploads"]')
+    page.wait_for_selector(".data-table tbody tr")
+
+    # Home / portfolio
+    page.click("#brand-home")
+    page.wait_for_selector(".port-card")
+
+    assert page._cl_errors == [], f"console errors: {page._cl_errors}"

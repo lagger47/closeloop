@@ -3,12 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CloseLoop · Month-end close on autopilot</title>
-  <meta name="description" content="Upload a trial balance, get a complete month-end management pack.">
+  <title>CloseLoop AR · Accounts receivable, every view</title>
+  <meta name="description" content="Upload the daily global AR report; see AR by analyst, region, plant and customer, with collections and deductions.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23191919'/%3E%3Cpath d='M22 11a7 7 0 1 0 0 10' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='22' cy='11' r='2.2' fill='%2338c793'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css">
   <script>
-    // set theme before paint to avoid a flash
     (function () {
       var t = localStorage.getItem("cl-theme");
       if (t) document.documentElement.setAttribute("data-theme", t);
@@ -18,24 +17,24 @@
 <body>
   <div class="app" id="app">
     <aside class="sidebar">
-      <a class="brand" href="#/home" id="brand-home" title="All reports">
+      <a class="brand" href="#/home" id="brand-home" title="All portfolios">
         <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M22 11a7 7 0 1 0 0 10" stroke="var(--surface)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="22" cy="11" r="2.2" fill="var(--accent)"/></svg>
         <div>
-          <div class="brand-name">CloseLoop</div>
-          <div class="brand-tag">Month-end, on autopilot</div>
+          <div class="brand-name">CloseLoop AR</div>
+          <div class="brand-tag">Receivables, every view</div>
         </div>
       </a>
 
-      <a class="ws-item home-link" href="#/home" id="nav-home"><b>⌂ Command centre</b><small>Every report at a glance</small></a>
-      <div class="side-label">Workspaces</div>
-      <nav id="ws-list" class="ws-list" aria-label="Workspaces"></nav>
+      <a class="ws-item home-link" href="#/home" id="nav-home"><b>⌂ Overview</b><small>All portfolios at a glance</small></a>
+      <div class="side-label">AR portfolios</div>
+      <nav id="ws-list" class="ws-list" aria-label="Portfolios"></nav>
       <div class="side-actions">
-        <button class="btn btn-ghost btn-block" id="btn-new-ws"><span aria-hidden="true">＋</span> New workspace</button>
-        <button class="btn btn-ghost btn-block" id="btn-demo"><span aria-hidden="true">✦</span> Load demo company</button>
+        <button class="btn btn-ghost btn-block" id="btn-new-ws"><span aria-hidden="true">＋</span> New portfolio</button>
+        <button class="btn btn-ghost btn-block" id="btn-demo"><span aria-hidden="true">✦</span> Load demo data</button>
       </div>
 
       <div class="side-foot">
-        <button class="kbd-hint" id="btn-palette" title="Command palette"><span>Search & commands</span><kbd>⌘K</kbd></button>
+        <span class="muted" id="app-version" style="font-size:12px"></span>
         <button class="icon-btn" id="btn-theme" aria-label="Toggle dark mode" title="Toggle theme">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         </button>
@@ -43,33 +42,26 @@
     </aside>
 
     <main class="main" id="main">
-      <!-- portfolio home -->
       <section id="view-home" hidden></section>
 
       <!-- welcome / empty state -->
       <section id="view-welcome" class="welcome" hidden>
         <div class="welcome-inner">
-          <p class="eyebrow">CloseLoop</p>
-          <h1>Your month-end pack, built from one file.</h1>
-          <p class="lede">Drop in a trial balance once. Every month after, send the new numbers and get the full report: P&amp;L, variances, anomalies, commentary and a close-readiness score.</p>
+          <p class="eyebrow">CloseLoop AR</p>
+          <h1>Your whole receivables book, in every view that matters.</h1>
+          <p class="lede">Upload the global AR report each day. CloseLoop turns it into management views — AR by analyst, region, plant and customer; past-due and collections; deductions raised and resolved — the way a CFO, a portfolio leader and a team lead each want to see it.</p>
           <div class="welcome-cta">
-            <button class="btn btn-primary btn-lg" id="btn-demo-hero">Load the demo company</button>
+            <button class="btn btn-primary btn-lg" id="btn-demo-hero">Load the demo portfolio</button>
             <button class="btn btn-lg" id="btn-new-hero">Start with my own data</button>
           </div>
-          <p class="muted" style="margin-top:14px;font-size:13px">The demo loads three reports: a month-end close pack (trial balance), receivables aging and payables aging.</p>
           <div class="modules">
-            <div><b>Record to report</b><span>Trial balance or GL → P&amp;L, balance sheet, flux, anomalies, EBITDA bridge</span></div>
-            <div><b>Receivables</b><span>Invoice register → aging, DSO, customer risk, collections forecast, bad-debt allowance</span></div>
-            <div><b>Payables</b><span>Bill register → aging, DPO, payment schedule, duplicate-bill detection</span></div>
-            <div><b>Bank reconciliation</b><span>Bank statement + GL cash → auto-matching, reconciliation statement, outstanding items, transposition errors</span></div>
-            <div><b>Your own report</b><span>Upload the report your team already makes; CloseLoop learns it and refreshes it monthly</span></div>
-            <div class="mod-wide"><b>Report builder: any Excel file</b><span>An aging summary, a sales extract, a KPI tracker. Tell CloseLoop in plain English what the columns mean and what to compare, and get charts, insights and an Excel pack every month.</span></div>
+            <div><b>Management overview</b><span>Total AR, past-due %, collections and deductions — with a 30-day trend, aging and top performers.</span></div>
+            <div><b>Any dimension</b><span>Analyst, region, plant, BU, product group, country, customer group or customer — switch the lens in one click.</span></div>
+            <div><b>Team lead view</b><span>Filter to one region or team and see every analyst in it ranked, with their past-due and collections.</span></div>
+            <div><b>Top 5, filters, drill-downs</b><span>Top customers and performers, with filters that apply across every view.</span></div>
+            <div><b>Analyst mapping</b><span>Keep the customer → credit/dispute analyst mapping in the app — edit it or upload a new file any time.</span></div>
+            <div class="mod-wide"><b>Your rules</b><span>Every team identifies invoices, credits and deductions differently. Set the classification rules once (by document type, posting key, anything) and the numbers follow.</span></div>
           </div>
-          <ol class="steps">
-            <li><b>Upload</b><span>CSV or Excel, any layout. Columns, period and sign convention are detected for you.</span></li>
-            <li><b>Review</b><span>Variances over materiality, anomalies and data checks are flagged for explanation.</span></li>
-            <li><b>Publish</b><span>Export a board-ready Excel pack or a printable report in one click.</span></li>
-          </ol>
         </div>
       </section>
 
@@ -79,13 +71,13 @@
         <label class="dropzone" id="dropzone-empty">
           <input type="file" id="file-empty" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <b>Drop your trial balance or GL export</b>
-          <span>CSV, TSV or Excel · include history and a Budget column for richer analysis</span>
+          <b>Drop today's global AR report</b>
+          <span>CSV, TSV or Excel · one row per open item · upload a new file each day to track collections</span>
           <span class="btn btn-primary">Choose file</span>
         </label>
         <details class="format-help">
           <summary>What should the file look like?</summary>
-          <p>One row per account (per department, optionally). CloseLoop recognises common headers such as <code>Account</code>, <code>GL Code</code>, <code>Description</code>, <code>Amount</code>/<code>Balance</code> or <code>Debit</code> + <code>Credit</code>, <code>Budget</code>, <code>Department</code> and <code>Period</code>. No period column? Put the month in the filename, e.g. <code>TB_2026-03.xlsx</code>.</p>
+          <p>The global AR report as your ERP exports it — one row per open item, with columns such as <code>Amount in USD</code>, <code>Account</code>, <code>Name 1</code>, <code>Document Type</code>, <code>Net Due Date</code>, <code>Region</code>, <code>Plant</code>, <code>BU</code> and so on. CloseLoop maps the columns for you; you can adjust them under <b>Columns &amp; rules</b>. Put the date in the file name (e.g. <code>Global_AR_Report_2026-12-11.csv</code>) or it is taken from the file.</p>
         </details>
       </section>
 
@@ -95,76 +87,44 @@
           <div class="topbar-title">
             <h1 class="ws-title" data-bind="ws-name"></h1>
             <div class="period-picker">
-              <button class="icon-btn" id="prev-period" aria-label="Previous period" title="Previous period ( [ )">‹</button>
-              <select id="period-select" aria-label="Report period"></select>
-              <button class="icon-btn" id="next-period" aria-label="Next period" title="Next period ( ] )">›</button>
+              <button class="icon-btn" id="prev-period" aria-label="Previous day" title="Previous day ( [ )">‹</button>
+              <select id="period-select" aria-label="As-of date"></select>
+              <button class="icon-btn" id="next-period" aria-label="Next day" title="Next day ( ] )">›</button>
             </div>
           </div>
           <div class="topbar-actions">
-            <button class="btn btn-ask" id="btn-ask" title="Ask your data (/)"><span class="spark-ico" aria-hidden="true">✦</span> Ask</button>
-            <label class="btn" title="Upload new month (U)">
+            <label class="btn" title="Upload a day's report (U)">
               <input type="file" id="file-upload" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-              <span id="upload-label">Upload month</span>
+              <span>Upload day</span>
             </label>
             <div class="menu">
               <button class="btn btn-primary" id="btn-export" aria-haspopup="true" aria-expanded="false">Export ▾</button>
               <div class="menu-pop" id="export-menu" role="menu" hidden>
-                <a role="menuitem" id="exp-xlsx" href="#">Excel close pack <small>.xlsx · 8 sheets</small></a>
+                <a role="menuitem" id="exp-xlsx" href="#">Excel workbook <small>.xlsx · current view</small></a>
                 <a role="menuitem" id="exp-html" href="#" target="_blank" rel="noopener">Printable report <small>HTML · save as PDF</small></a>
-                <button role="menuitem" id="exp-copy">Copy commentary <small>Markdown</small></button>
               </div>
             </div>
           </div>
         </header>
 
+        <div class="filterbar" id="filterbar" hidden></div>
         <nav class="tabs" role="tablist" id="tabs"></nav>
         <div class="panel" id="panel"></div>
       </section>
     </main>
   </div>
 
-  <aside class="chat" id="chat" aria-label="Ask your data" hidden>
-    <header class="chat-head">
-      <div><b>Ask your data</b><div class="muted" id="chat-source" style="font-size:12px">Answers computed from your numbers</div></div>
-      <button class="icon-btn" id="chat-close" aria-label="Close">✕</button>
-    </header>
-    <div class="chat-log" id="chat-log" aria-live="polite"></div>
-    <form class="chat-form" id="chat-form">
-      <input id="chat-input" autocomplete="off" placeholder="e.g. Why did EBITDA change?" aria-label="Question" maxlength="1000">
-      <button class="btn btn-primary" aria-label="Send">↑</button>
-    </form>
-  </aside>
-
-  <dialog class="modal modal-wide" id="modal-memo">
-    <div class="memo-head"><div><h2>Detailed memo</h2><p class="muted" id="memo-source"></p></div>
-      <div class="modal-actions"><button class="btn btn-sm" id="memo-copy">Copy</button><button class="btn btn-sm" id="memo-dl">Download .md</button><button class="icon-btn" id="memo-close" aria-label="Close">✕</button></div></div>
-    <article class="memo" id="memo-body"></article>
-  </dialog>
-
-  <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to load this month</div></div>
+  <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to load this day</div></div>
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
-  <dialog class="palette" id="palette">
-    <input id="palette-input" placeholder="Type a command or search…" autocomplete="off" aria-label="Command">
-    <ul id="palette-list" role="listbox"></ul>
-  </dialog>
-
   <dialog class="modal" id="modal-new">
     <form method="dialog" id="form-new">
-      <h2>New workspace</h2>
-      <p class="muted">A workspace is your reusable report template: it remembers history, mappings, KPIs and commentary.</p>
-      <label class="field"><span>Company or entity name</span><input name="name" required maxlength="120" placeholder="e.g. Acme Ltd – UK entity"></label>
-      <fieldset class="kind-pick"><legend>Report type</legend>
-        <label><input type="radio" name="kind" value="" checked><span><b>Detect from my file</b><small>Recommended</small></span></label>
-        <label><input type="radio" name="kind" value="ledger"><span><b>Month-end close</b><small>Trial balance / GL</small></span></label>
-        <label><input type="radio" name="kind" value="ar"><span><b>Receivables</b><small>Invoices &amp; customers</small></span></label>
-        <label><input type="radio" name="kind" value="ap"><span><b>Payables</b><small>Bills &amp; vendors</small></span></label>
-        <label><input type="radio" name="kind" value="bank_rec"><span><b>Bank reconciliation</b><small>Bank statement vs GL cash</small></span></label>
-        <label><input type="radio" name="kind" value="collections"><span><b>Collections contest</b><small>Daily SAP open-AR · analyst leaderboard</small></span></label>
-        <label><input type="radio" name="kind" value="custom"><span><b>Any Excel file</b><small>Aging, sales, KPIs… you describe it</small></span></label>
-      </fieldset>
+      <h2>New AR portfolio</h2>
+      <p class="muted">A portfolio holds a set of daily AR reports and its analyst mapping — for example a region, a business unit, or the whole company.</p>
+      <label class="field"><span>Portfolio name</span><input name="name" required maxlength="120" placeholder="e.g. Global AR, or EMEA receivables"></label>
+      <label class="field"><span>Reporting currency</span><input name="currency" maxlength="8" value="USD"></label>
       <div class="modal-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary">Create</button></div>
     </form>
   </dialog>
