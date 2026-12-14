@@ -590,6 +590,27 @@ def preview(frame: pd.DataFrame, mapping: dict) -> dict:
     return {"types": rows, "collectible": None if coll is None else sorted(coll), "total_rows": int(len(frame))}
 
 
+def reconciliation(today: pd.DataFrame, mapping: dict) -> dict:
+    """Tie Total AR back to the raw amount column, so a user who sums the column in Excel can see
+    exactly where every dollar went. ``amount_total`` = the signed sum of every row (what a plain
+    column SUM gives); ``book`` = the invoice/collectible rows only (= Total AR). The two differ by
+    the non-book types (credit memos, deductions, payments), which keep their sign so they bridge."""
+    labels = dict(TYPE_LABEL)
+    for r in (mapping.get("rules") or []):
+        if r.get("type"):
+            labels.setdefault(r["type"], r.get("label") or r["type"])
+    coll = collectible_set(mapping)
+    g = today.groupby("type")["open"].agg(amount="sum", rows="count")
+    types = []
+    for t, row in g.iterrows():
+        types.append({"type": str(t), "label": labels.get(t, str(t)), "amount": float(row["amount"]),
+                      "rows": int(row["rows"]), "in_book": coll is None or t in coll})
+    types.sort(key=lambda x: (not x["in_book"], -abs(x["amount"])))
+    book = sum(x["amount"] for x in types if x["in_book"])
+    return {"amount_total": float(today["open"].sum()), "book": float(book),
+            "types": types, "total_rows": int(len(today))}
+
+
 # ---------------------------------------------------------------- the report
 _EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
 _EMPTY_RES = pd.DataFrame(columns=["resolved", *_DIM_KEYS])
@@ -656,6 +677,7 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
         "dim_label": DIM_LABEL.get(dimension, dimension), "buckets": buckets, "baseline": baseline,
         "rows": rows, "team": team, "customers": customers[:50],
         "aging": _aging(today_f, mapping, coll_types), "trend": _trend(by_day, dates, as_of),
+        "reconciliation": reconciliation(today_f, mapping),
         "collected_by_bucket": _bucket_series(team), "prior": dates[idx - 1] if idx > 0 else None,
         "filter_options": filter_options(today_f), "active_filters": filters or [],
         "periods": dates, "has_prior": idx > 0, "notes": notes,

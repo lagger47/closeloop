@@ -422,6 +422,24 @@ function overviewInsights(r) {
   return out;
 }
 
+/* reconciliation: tie Total AR back to the raw Amount column so the number is verifiable */
+function reconCard(rec) {
+  if (!rec) return "";
+  const line = (x) => `<div class="recon-line"><span class="recon-lbl">${esc(x.label)}</span>
+    <span class="recon-amt">${moneyExact(x.amount)}</span><span class="recon-rows">${num(x.rows)} rows</span></div>`;
+  const book = rec.types.filter((x) => x.in_book), nonbook = rec.types.filter((x) => !x.in_book);
+  return `<details class="recon-card" open><summary>
+      <span class="recon-title">How Total AR ties to your Amount column</span>
+      <span class="recon-head">Amount column ${moneyExact(rec.amount_total)} &nbsp;·&nbsp; Total AR ${moneyExact(rec.book)}</span>
+    </summary>
+    <div class="recon-body">
+      <div class="recon-grp"><div class="recon-cap">Counted in Total AR</div>${book.map(line).join("")}</div>
+      ${nonbook.length ? `<div class="recon-grp"><div class="recon-cap">Excluded from Total AR (reported separately)</div>${nonbook.map(line).join("")}</div>` : ""}
+      <div class="recon-total"><span>Amount column total (all ${num(rec.total_rows)} rows)</span><span class="recon-amt">${moneyExact(rec.amount_total)}</span></div>
+      <p class="recon-note">This is the figure you get summing the Amount column in your file. <b>Total AR</b> counts only the collectible <b>invoice</b> rows (${moneyExact(rec.book)}); credit memos and deductions are negative lines that net out here. If a type is classified wrong, fix its rule in <b>Columns &amp; rules</b>.</p>
+    </div></details>`;
+}
+
 function panelOverview() {
   const r = state.report, t = r.team;
   const tp = r.trend.points, prev = tp.length > 1 ? tp[tp.length - 2] : null;
@@ -442,6 +460,7 @@ function panelOverview() {
       ${kpi("Customers", num(t.customers), `<span class="delta-ctx">${num(t.accounts)} open items</span>`)}
       ${kpi("Analysts", num(t.groups), `<span class="delta-ctx">in this book</span>`)}
     </div>
+    ${reconCard(r.reconciliation)}
 
     <div class="sect-label">Trend over the last ${tp.length} days</div>
     <div class="grid-2">

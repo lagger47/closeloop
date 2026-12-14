@@ -199,6 +199,27 @@ def test_explore_covers_every_dimension_with_day_over_day_prev():
     assert {"open", "past_due", "collected", "deductions", "attainment"} <= set(na)
 
 
+def test_reconciliation_ties_total_ar_to_the_raw_amount_column():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],   # invoice
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 500],    # invoice
+        ["200", "Globex", "CM1", "DG", "Current", "EU", "P2", -120],  # credit memo (negative)
+        ["200", "Globex", "DD1", "DA", "Current", "EU", "P2", -80],   # deduction (negative)
+    ])
+    rep = ar.run([("2026-01-01", day1)], _mapping(), _analyst_map(), dimension="credit_analyst")
+    rec = rep["reconciliation"]
+    # Total AR is the invoice book only
+    assert round(rec["book"]) == 1500 == round(rep["team"]["open"])
+    # the raw amount-column sum nets the credit memo and deduction out
+    assert round(rec["amount_total"]) == 1300
+    # the per-type lines account for every row and sum to the column total
+    assert sum(x["rows"] for x in rec["types"]) == rec["total_rows"] == 4
+    assert round(sum(x["amount"] for x in rec["types"])) == round(rec["amount_total"])
+    invoice = next(x for x in rec["types"] if x["type"] == "invoice")
+    assert invoice["in_book"] and round(invoice["amount"]) == 1500
+    assert all(not x["in_book"] for x in rec["types"] if x["type"] in ("credit", "deduction"))
+
+
 def test_explore_compare_defaults_and_clamps():
     day1 = _snap([["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 100]])
     res = ar.explore([("2026-01-01", day1)], _mapping(), _analyst_map())
