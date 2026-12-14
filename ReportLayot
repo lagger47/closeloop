@@ -1,0 +1,29 @@
+Dispute analyst	Total AR	Current	Deductions open	Deductions resolved	Deduction Resolved %	Credit memos	Open items	Customers
+Subhadip Mukherjee	$7.40M	$7.40M	$132.5K	$83.2K	38.57%	$216.4K	1252	100
+Loveleen Komal	$11.55M	$11.55M	$588.5K	$44.4K	7.02%	$32.4K	1278	78
+Rima Paul	$24.39M	$24.39M	$1.23M	$42.7K	3.36%	$41.2K	2571	40
+Sunandita Barnwal	$53.15M	$53.15M	$3.07M	$60K	1.92%	$1.12M	4396	71
+Saloni Singh	$32.80M	$32.80M	$7.37M	$119.1K	1.59%	$523.3K	3269	58
+Sayan Rudra	$31.82M	$31.82M	$11.30M	$89.5K	0.79%	$1.12M	1596	37
+Moumita Dey	$18.68M	$18.68M	$554K	2609	0.47%	$457.5K	1129	61
+Tuhin Ghosh	$6.43M	$6.43M	$149.1K	184	0.12%	$46.3K	688	98
+Ankit Sharma	$4.79M	$4.79M	$223.8K	205	0.09%	$84.1K	963	88
+Ashique Ahmed	$10.00M	$10.00M	$552.2K	25	0.00%	$68.9K	932	82
+
+
+Credit analyst	Total AR	Current	Past due	Past due %	Collected	Collected (past due)	% Collected from Past Due	Credit memos	Open items	Customers
+Pousali Mukherjee	$53.15M	$53.15M	$13.07M	23.72%	$5.34M	$3.22M	24.64%	$1.12M	4396	71
+Sayantani Biswas	$32.80M	$32.80M	$12.85M	31.41%	$3.35M	$1.19M	9.26%	$523.3K	3269	58
+Rikshit Ghosh	$31.82M	$31.82M	$7.38M	17.57%	$8.80M	$136.2K	1.85%	$1.12M	1596	37
+Rima Paul	$24.39M	$24.39M	$9.57M	37.42%	$1.48M	$462.9K	4.84%	$41.2K	2571	40
+Moumita Dey	$18.68M	$18.68M	$4.51M	25.77%	$803.6K	$137.8K	3.06%	$457.5K	1129	61
+Loveleen Komal	$11.55M	$11.55M	$4.13M	34.11%	$805K	$553.8K	13.41%	$32.4K	1278	78
+Ashique Ahmed	$10.00M	$10.00M	$2.70M	26.00%	$459.4K	$243.9K	9.03%	$68.9K	932	82
+Subhadip Mukherjee	$7.40M	$7.40M	$1.46M	19.00%	$521.5K	$137.9K	9.45%	$216.4K	1252	100
+Tuhin Ghosh	$6.43M	$6.43M	$1.21M	18.00%	$1.04M	$211.1K	17.45%	$46.3K	688	98
+Ankit Sharma	$4.79M	$4.79M	$1.47M	30.00%	$376.1K	$228.5K	15.54%	$84.1K	963	88
+
+
+Date	Total AR	Past due	Past due %	Collected	Collected (past due)	% Collected from Past Due	Credit memos	Disputed Amount
+1/12/2026	$215M	$49.28M	22.79%	0	0	0	$3.98M	$25.28M
+11/12/2026	$223M	$58.35M	26.17%	$24M	$6.52M	11.17%	$3.71M	$25.39M
