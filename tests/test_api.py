@@ -187,6 +187,32 @@ def test_baseline_patch_changes_targets(demo_ws, client):
     assert round(row["target"]) == 12345
 
 
+def test_explore_endpoint_every_dimension_and_comparison(demo_ws, client):
+    wid = demo_ws["id"]
+    x = client.get(f"/api/workspaces/{wid}/explore").json()
+    assert x["kind"] == "explore"
+    # one block per dimension that actually varies, each carrying the full measure set
+    assert len(x["dimensions"]) >= 5
+    blk = next(d for d in x["dimensions"] if d["key"] == "region")
+    assert blk["rows"] and {"open", "past_due", "collected", "attainment"} <= set(blk["rows"][0])
+    assert {m["key"] for m in x["measures"]} >= {"open", "collected", "deductions_resolved", "attainment"}
+    # a default comparison day is chosen, and each row carries its prior-day levels for deltas
+    assert x["compare"] and x["compare"] != x["as_of"]
+    assert "prev" in blk["rows"][0] and "open" in blk["rows"][0]["prev"]
+
+
+def test_explore_respects_explicit_compare_and_filters(demo_ws, client):
+    wid = demo_ws["id"]
+    periods = client.get(f"/api/workspaces/{wid}/report").json()["periods"]
+    f = json.dumps([{"column": "region", "op": "in", "value": ["North America"]}])
+    x = client.get(f"/api/workspaces/{wid}/explore",
+                   params={"as_of": periods[-1], "compare": periods[0], "filters": f}).json()
+    assert x["compare"] == periods[0]
+    # the filter narrows the book — region now resolves to a single value, so it drops out
+    assert all(d["key"] != "region" for d in x["dimensions"])
+    assert x["active_filters"] == [{"column": "region", "op": "in", "value": ["North America"]}]
+
+
 def test_portfolio(demo_ws, client):
     pf = client.get("/api/portfolio").json()
     assert pf["workspaces"] and pf["workspaces"][0]["open"] > 0

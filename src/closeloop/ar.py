@@ -63,6 +63,20 @@ DIMENSIONS = [
 ]
 DIM_LABEL = {d["key"]: d["label"] for d in DIMENSIONS}
 
+# Measures the Explore view can chart for any dimension. ``money`` marks a currency value;
+# ``pct`` a ratio; ``good_down`` means a fall is the healthy direction (open AR, past due, deductions).
+MEASURES = [
+    {"key": "open", "label": "Total AR", "money": True, "good_down": True},
+    {"key": "past_due", "label": "Past due", "money": True, "good_down": True},
+    {"key": "current", "label": "Current", "money": True},
+    {"key": "collected", "label": "Collected (day)", "money": True},
+    {"key": "deductions", "label": "Deductions open", "money": True, "good_down": True},
+    {"key": "deductions_resolved", "label": "Deductions resolved", "money": True},
+    {"key": "credits", "label": "Credit memos", "money": True},
+    {"key": "attainment", "label": "Baseline attainment", "pct": True},
+]
+_MEASURE_KEYS = [m["key"] for m in MEASURES]
+
 TYPES = [
     {"type": "invoice", "label": "Invoice / receivable"},
     {"type": "credit", "label": "Credit memo"},
@@ -652,6 +666,73 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
 def _bucket_series(team: dict) -> list[dict]:
     by = team.get("collected_by_bucket") or {}
     return [{"label": b, "amount": by[b]} for b in order_buckets(by.keys())]
+
+
+def _present_dims(frame: pd.DataFrame) -> list[dict]:
+    """Dimensions that actually vary in this book (more than one distinct value) — worth a chart."""
+    out = []
+    for d in DIMENSIONS:
+        k = d["key"]
+        if k in frame.columns and frame[k].nunique(dropna=True) > 1:
+            out.append(d)
+    return out
+
+
+def explore(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
+            as_of: str | None = None, compare: str | None = None, filters: list[dict] | None = None,
+            baseline: dict | None = None, top: int = 10, prepared: tuple | None = None) -> dict:
+    """Every-aspect view: for each dimension present in the book, the full measure set per group,
+    plus (optionally) each group's values on a ``compare`` day so the UI can chart day-over-day
+    movement. One prepared pass covers every dimension — this is the comparison a static BI extract
+    of the same daily snapshots cannot do, because collected/resolved need the keyed day-on-day diff."""
+    dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, notes = prepared or _prepare(snapshots, mapping, analyst_map)
+    as_of = as_of or dates[-1]
+    if as_of not in dates:
+        raise ValueError(f"No snapshot for {as_of}.")
+    idx = dates.index(as_of)
+    if compare is not None and compare not in dates:
+        compare = None
+    if compare is None and idx > 0:
+        compare = dates[idx - 1]
+    baseline = baseline or DEFAULT_BASELINE
+
+    today = _apply_filters(parsed[as_of], filters)
+    dims_present = _present_dims(today)
+
+    def rows_for(day: str, dim: str) -> list[dict]:
+        return aggregate(parsed[day], detail_by_day[day], resolved_by_day[day], dim,
+                         coll_types, filters, None, baseline, want_buckets=False)
+
+    dim_blocks = []
+    for d in dims_present:
+        k = d["key"]
+        rows = rows_for(as_of, k)
+        if compare:
+            prev = {r["name"]: r for r in rows_for(compare, k)}
+            for r in rows:
+                p = prev.get(r["name"])
+                r["prev"] = {m: (float(p[m]) if p and p.get(m) is not None else 0.0) for m in _MEASURE_KEYS if m != "attainment"}
+        dim_blocks.append({
+            "key": k, "label": d["label"], "groups": len(rows),
+            "rows": rows[:top], "all_rows": rows if len(rows) <= top else rows[:top],
+            "total": _totals(aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
+                                       k, coll_types, filters, None, baseline, want_buckets=True)),
+        })
+
+    team = _totals(aggregate(today, detail_by_day[as_of], resolved_by_day[as_of], "credit_analyst",
+                             coll_types, filters, None, baseline, want_buckets=True))
+    by_day: dict[str, dict] = {}
+    for dd in dates:
+        by_day[dd] = _totals(aggregate(parsed[dd], detail_by_day[dd], resolved_by_day[dd], "credit_analyst",
+                                       coll_types, filters, None, baseline, want_buckets=True))
+    return {
+        "kind": "explore", "as_of": as_of, "compare": compare, "periods": dates,
+        "measures": MEASURES, "dimensions": dim_blocks, "team": team,
+        "aging": _aging(today, mapping, coll_types), "trend": _trend(by_day, dates, as_of),
+        "collected_by_bucket": _bucket_series(team), "buckets": buckets,
+        "filter_options": filter_options(today), "active_filters": filters or [],
+        "has_prior": idx > 0, "notes": notes,
+    }
 
 
 def analyst_report(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None,

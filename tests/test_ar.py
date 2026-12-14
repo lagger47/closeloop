@@ -173,6 +173,38 @@ def test_analyst_report_gives_daily_bucketed_detail():
     assert det["customers"] and det["customers"][0]["name"] == "Acme"
 
 
+def test_explore_covers_every_dimension_with_day_over_day_prev():
+    day1 = _snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "INV2", "DR", "Overdue", "NA", "P1", 500],
+        ["200", "Globex", "INV3", "DR", "Overdue", "EU", "P2", 800],
+    ])
+    day2 = _snap([  # Acme's INV2 (past due) collected; Globex unchanged
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["200", "Globex", "INV3", "DR", "Overdue", "EU", "P2", 800],
+    ])
+    snaps = [("2026-01-01", day1), ("2026-01-02", day2)]
+    res = ar.explore(snaps, _mapping(), _analyst_map())
+    assert res["kind"] == "explore"
+    assert res["as_of"] == "2026-01-02" and res["compare"] == "2026-01-01"
+    keys = {d["key"] for d in res["dimensions"]}
+    # both the varying report dimensions (region) and mapped ones (credit_analyst) get a block
+    assert {"credit_analyst", "region"} <= keys
+    reg = next(d for d in res["dimensions"] if d["key"] == "region")
+    na = next(r for r in reg["rows"] if r["name"] == "NA")
+    # NA book fell 500 (the collection); prev carries the comparison day's level
+    assert round(na["open"]) == 1000 and round(na["prev"]["open"]) == 1500
+    assert round(na["collected"]) == 500
+    # every measure the Explore UI can chart is present on a row
+    assert {"open", "past_due", "collected", "deductions", "attainment"} <= set(na)
+
+
+def test_explore_compare_defaults_and_clamps():
+    day1 = _snap([["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 100]])
+    res = ar.explore([("2026-01-01", day1)], _mapping(), _analyst_map())
+    assert res["compare"] is None and res["has_prior"] is False  # single day → nothing to compare
+
+
 def test_analyst_map_parsing_handles_float_customer_numbers_and_dispute_fallback():
     df = pd.DataFrame({
         "Customer": [19000000.0, 19000001],

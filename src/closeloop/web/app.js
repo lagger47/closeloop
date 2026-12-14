@@ -10,6 +10,7 @@ const state = {
   meta: null, workspaces: [], ws: null, report: null,
   dimension: "credit_analyst", filters: [], asOf: null, tab: "overview", topN: null,
   analystDim: "credit_analyst", analyst: null, baseline: null,
+  explore: null, exMeasure: "open", exCompare: null, exDiff: false,
 };
 
 /* ------------------------------------------------------------------ api */
@@ -31,17 +32,34 @@ async function upload(path, file, extra) {
 }
 
 /* ------------------------------------------------------------------ format */
+function curCode() {
+  return (state.report && state.report.workspace && state.report.workspace.currency)
+    || (state.explore && state.explore.currency) || "USD";
+}
+/* money():
+   • default  — whole $ with grouping ($1,234,568) for headline figures;
+   • compact  — big values in $ terms ($1.2M, $45.6K) for axis ticks and dense labels;
+   • precise  — exact value, up to 2 decimals, NO trailing zeros ($1, $2, $1.98, $38,783.71)
+                — used in charts (tooltips) and tables, where we never round the number off. */
 function money(v, opts = {}) {
   if (v == null || isNaN(v)) return "—";
-  const cur = (state.report && state.report.workspace && state.report.workspace.currency) || "USD";
+  const cur = curCode();
   const abs = Math.abs(v);
   const compact = opts.compact && abs >= 1000;
+  const maxFrac = compact ? 1 : (opts.precise ? 2 : 0);
   try {
     return new Intl.NumberFormat("en-US", {
       style: "currency", currency: cur, notation: compact ? "compact" : "standard",
-      maximumFractionDigits: compact ? 1 : 0,
+      minimumFractionDigits: 0, maximumFractionDigits: maxFrac,
     }).format(v);
   } catch (_) { return (compact ? (v / 1000).toFixed(1) + "k" : Math.round(v).toLocaleString()); }
+}
+/* exact money for chart tooltips / data readouts — never rounded */
+const moneyExact = (v) => money(v, { precise: true });
+/* a precise plain number: 1, 2, 1.98 — whole numbers without trailing zeros, else up to 2 dp */
+function numExact(v) {
+  if (v == null || isNaN(v)) return "—";
+  return new Intl.NumberFormat("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(v);
 }
 const pct = (v) => (v == null || isNaN(v)) ? "—" : (v * 100).toFixed(1) + "%";
 const num = (v) => (v == null || isNaN(v)) ? "—" : Math.round(v).toLocaleString();
@@ -90,8 +108,30 @@ function hbars(rows, { value = "open", label = "name", fmt = money, max = null, 
     const y = i * rowH + 4, v = r[value] || 0, bw = Math.max(2, (Math.abs(v) / hi) * barW);
     svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r[label]).slice(0, 24))}</text>`;
     svg += `<rect x="${labelW}" y="${y + 7}" width="${barW}" height="14" rx="4" fill="var(--grid)"/>`;
-    svg += `<rect class="hb" x="${labelW}" y="${y + 7}" width="${bw}" height="14" rx="4" fill="${color}"><title>${esc(r[label])}: ${esc(fmt(v))}</title></rect>`;
+    svg += `<rect class="hb" x="${labelW}" y="${y + 7}" width="${bw}" height="14" rx="4" fill="${color}"><title>${esc(r[label])}: ${esc(fmt(v, { precise: true }))}</title></rect>`;
     svg += `<text class="lbl" x="${labelW + barW + 8}" y="${y + 19}">${esc(fmt(v, { compact: true }))}</text>`;
+  });
+  return `<div class="hchart">${svg}</svg></div>`;
+}
+
+/* diverging bars for a signed day-over-day change (movement vs a compare day).
+   goodDown=true → a fall is healthy (green left), a rise is red right (open AR, past due, deductions). */
+function divBars(rows, { value = "delta", label = "name", fmt = money, goodDown = false, top = 12 } = {}) {
+  const data = rows.slice(0, top);
+  if (!data.length) return `<p class="muted">No change to show.</p>`;
+  const hi = Math.max(1, ...data.map((r) => Math.abs(r[value] || 0)));
+  const rowH = 30, w = 760, labelW = 150, numW = 96, mid = labelW + (w - labelW - numW) / 2, half = (w - labelW - numW) / 2 - 6;
+  const h = data.length * rowH + 6;
+  let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
+  svg += `<line x1="${mid}" y1="2" x2="${mid}" y2="${h - 4}" stroke="var(--grid)"/>`;
+  data.forEach((r, i) => {
+    const y = i * rowH + 4, d = r[value] || 0, bw = (Math.abs(d) / hi) * half;
+    const healthy = goodDown ? d < 0 : d > 0;
+    const col = d === 0 ? "var(--grid)" : (healthy ? "var(--good)" : "var(--bad)");
+    const x = d >= 0 ? mid : mid - bw;
+    svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r[label]).slice(0, 22))}</text>`;
+    svg += `<rect class="hb" x="${x.toFixed(1)}" y="${y + 7}" width="${Math.max(2, bw).toFixed(1)}" height="14" rx="4" fill="${col}"><title>${esc(r[label])}: ${d >= 0 ? "+" : "−"}${esc(fmt(Math.abs(d), { precise: true }))}</title></rect>`;
+    svg += `<text class="lbl" x="${w - numW + 8}" y="${y + 19}" fill="${col}">${d >= 0 ? "+" : "−"}${esc(fmt(Math.abs(d), { compact: true }))}</text>`;
   });
   return `<div class="hchart">${svg}</svg></div>`;
 }
@@ -113,7 +153,7 @@ function lineChart(points, series, { h = 230 } = {}) {
     const d = points.map((p, i) => `${i ? "L" : "M"}${xs[i].toFixed(1)},${y(p[s.key] || 0).toFixed(1)}`).join(" ");
     svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
     points.forEach((p, i) => {
-      svg += `<circle cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="${s.dash ? 2 : 3}" fill="${c}"><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key] || 0))}</title></circle>`;
+      svg += `<circle cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="${s.dash ? 2 : 3}" fill="${c}"><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key] || 0, { precise: true }))}</title></circle>`;
     });
   });
   points.forEach((p, i) => {
@@ -138,7 +178,7 @@ function dailyBars(points, key, { color = C_COLLECT, fmt = money, h = 150 } = {}
   points.forEach((p, i) => {
     const x = g.padL + (i + 0.5) / points.length * (g.w - g.padL - g.padR);
     const bh = ((p[key] || 0) / hi) * (h - padT - padB);
-    svg += `<rect class="hb" x="${(x - bw / 2).toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, bh).toFixed(1)}" rx="2" fill="${color}"><title>${esc(p.date)}: ${esc(fmt(p[key] || 0))}</title></rect>`;
+    svg += `<rect class="hb" x="${(x - bw / 2).toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, bh).toFixed(1)}" rx="2" fill="${color}"><title>${esc(p.date)}: ${esc(fmt(p[key] || 0, { precise: true }))}</title></rect>`;
     if (i % Math.ceil(points.length / 7) === 0 || i === points.length - 1)
       svg += `<text class="bl" x="${x}" y="${h - 8}" text-anchor="middle">${esc((p.date || "").slice(5))}</text>`;
   });
@@ -164,7 +204,7 @@ function stackedDaily(points, buckets, { key = "by_bucket", fmt = money, h = 220
     bks.forEach((b) => {
       const v = bb[b] || 0; if (v <= 0) return;
       const segH = (v / hi) * plot, yTop = (h - padB) - accH - segH;
-      svg += `<rect class="hb" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${segH.toFixed(1)}" fill="${bucketColor(b)}" stroke="var(--surface)" stroke-width="0.75"><title>${esc(p.date)} · ${esc(b)}: ${esc(fmt(v))}</title></rect>`;
+      svg += `<rect class="hb" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${segH.toFixed(1)}" fill="${bucketColor(b)}" stroke="var(--surface)" stroke-width="0.75"><title>${esc(p.date)} · ${esc(b)}: ${esc(fmt(v, { precise: true }))}</title></rect>`;
       accH += segH;
     });
     if (i % Math.ceil(n / 7) === 0 || i === n - 1)
@@ -181,7 +221,7 @@ function splitBar(items, { colorFn = bucketColor, fmt = money } = {}) {
   if (!list.length) return `<p class="muted">Nothing to show.</p>`;
   const total = list.reduce((a, b) => a + Math.abs(b.amount), 0) || 1;
   const bar = list.map((a) =>
-    `<span style="flex:${Math.abs(a.amount)} 0 0;background:${colorFn(a.label)}" title="${esc(a.label)}: ${esc(fmt(a.amount))}"></span>`).join("");
+    `<span style="flex:${Math.abs(a.amount)} 0 0;background:${colorFn(a.label)}" title="${esc(a.label)}: ${esc(fmt(a.amount, { precise: true }))}"></span>`).join("");
   const legend = list.map((a) =>
     `<span class="lg"><i style="background:${colorFn(a.label)}"></i>${esc(a.label)} · ${esc(fmt(a.amount, { compact: true }))} (${((Math.abs(a.amount) / total) * 100).toFixed(0)}%)</span>`).join("");
   return `<div class="aging-bar">${bar}</div><div class="chart-legend" style="margin-top:10px">${legend}</div>`;
@@ -292,8 +332,8 @@ async function renderHome() {
 
 /* ------------------------------------------------------------------ report shell */
 const TABS = [
-  ["overview", "Overview"], ["analysts", "Analysts"], ["breakdown", "Breakdown"], ["customers", "Customers"],
-  ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
+  ["overview", "Overview"], ["explore", "Explore"], ["analysts", "Analysts"], ["breakdown", "Breakdown"],
+  ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
 
 function renderReport() {
@@ -356,7 +396,7 @@ function dimLabel(key) {
 
 /* ------------------------------------------------------------------ panels */
 function renderPanel() {
-  const fn = { overview: panelOverview, analysts: panelAnalysts, breakdown: panelBreakdown,
+  const fn = { overview: panelOverview, explore: panelExplore, analysts: panelAnalysts, breakdown: panelBreakdown,
     customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
 }
@@ -457,6 +497,114 @@ function metricTable(rows, { sortKey = "open" } = {}) {
   const body = sorted.map((r) => `<tr><td class="l">${esc(r.name)}</td>` +
     METRICS.map(([k, , fmt]) => `<td>${k === "pastdue_pct" ? (r[k] == null ? "—" : pct(r[k])) : fmt(r[k])}</td>`).join("") + `</tr>`).join("");
   return `<div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+/* ------------------------------------------------------------------ explore (a chart for every aspect + day-over-day comparison) */
+function exSig() { return JSON.stringify([state.ws.id, state.asOf, state.exCompare, state.filters]); }
+function exMeasureMeta(key) {
+  return (state.explore.measures || []).find((m) => m.key === key) || { key, label: key, money: true };
+}
+async function panelExplore() {
+  const panel = $("#panel");
+  if (state.exCompare && state.exCompare === state.asOf) state.exCompare = null;
+  if (!state.explore || state.explore._sig !== exSig()) {
+    panel.innerHTML = `<div class="ex-loading muted">Building every-aspect view…</div>`;
+    const params = new URLSearchParams();
+    if (state.asOf) params.set("as_of", state.asOf);
+    if (state.exCompare) params.set("compare", state.exCompare);
+    if (state.filters.length) params.set("filters", JSON.stringify(state.filters));
+    try {
+      state.explore = await getJSON(`/api/workspaces/${state.ws.id}/explore?${params}`);
+      state.explore._sig = exSig();
+    } catch (e) { panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    if (!(state.explore.measures || []).some((m) => m.key === state.exMeasure)) state.exMeasure = "open";
+  }
+  renderExplore();
+}
+
+function renderExplore() {
+  const x = state.explore, panel = $("#panel");
+  const meta = exMeasureMeta(state.exMeasure);
+  const fmt = meta.pct ? ((v) => pct(v)) : money;
+  const cmp = x.compare, canDiff = cmp && !meta.pct;
+  const diff = state.exDiff && canDiff;
+  const tp = x.trend.points, cmpPt = cmp ? tp.find((p) => p.date === cmp) : null, nowPt = tp.find((p) => p.date === x.as_of);
+
+  // measure chips
+  const chips = (x.measures || []).map((m) =>
+    `<button class="seg-b" data-m="${m.key}" aria-pressed="${m.key === state.exMeasure}">${esc(m.label)}</button>`).join("");
+  // compare selector
+  const cmpOpts = [`<option value="">No comparison</option>`].concat(
+    x.periods.filter((p) => p !== x.as_of).map((p) =>
+      `<option value="${p}"${p === cmp ? " selected" : ""}>${esc(x.period_labels[p] || p)}</option>`)).join("");
+
+  // KPI strip with movement vs the compare day
+  const t = x.team;
+  const d = (key) => (cmpPt ? delta(nowPt ? nowPt[key] : null, cmpPt[key]) : "");
+  const kpis = `<div class="kpis">
+    ${kpi("Total AR", money(t.open), `${d("open")}${cmp ? `<span class="delta-ctx">vs ${esc(cmp)}</span>` : ""}`)}
+    ${kpi("Past due", money(t.past_due), `<span class="delta ${t.pastdue_pct > 0.2 ? "bad" : "good"}">${pct(t.pastdue_pct)}</span>`)}
+    ${kpi("Collected (day)", money(t.collected), d("collected"))}
+    ${kpi("Deductions resolved", money(t.deductions_resolved), d("deductions_resolved"))}</div>`;
+
+  const banner = cmp
+    ? `<div class="ex-compare-note">${diff ? "Movement" : "Levels"} — <b>${esc(x.as_of)}</b> vs <b>${esc(cmp)}</b>.
+        ${canDiff ? `<button class="link-btn" id="ex-diff">${diff ? "Show levels" : "Show the change ›"}</button>` : ""}</div>`
+    : `<div class="ex-compare-note muted">Pick a day to compare against and every chart shows the day-over-day movement — the view a static BI extract of the same snapshots can't give you.</div>`;
+
+  // one card per dimension
+  const cards = (x.dimensions || []).map((b) => {
+    const mk = state.exMeasure;
+    let chart;
+    if (diff) {
+      const rows = b.rows.map((r) => ({ name: r.name, delta: (r[mk] || 0) - ((r.prev || {})[mk] || 0) }))
+        .filter((r) => Math.abs(r.delta) > 0.004).sort((a, c) => Math.abs(c.delta) - Math.abs(a.delta));
+      chart = divBars(rows, { value: "delta", fmt, goodDown: !!meta.good_down, top: 10 });
+    } else {
+      const rows = b.rows.slice().sort((a, c) => (c[mk] || 0) - (a[mk] || 0));
+      // a plain ranking is one hue; red only for genuine risk measures, green for collections
+      const color = (mk === "collected" || mk === "deductions_resolved") ? C_COLLECT
+        : (mk === "past_due" || mk === "deductions") ? C_PASTDUE : C_AR;
+      chart = meta.pct ? pctBars(rows, mk) : hbars(rows, { value: mk, fmt, color, top: 10 });
+    }
+    const totalTxt = meta.pct ? pct(b.total.attainment) : money(b.total[mk] || 0, { compact: true });
+    return `<div class="ex-card"><div class="ex-card-head">
+        <h3>${esc(b.label)}</h3>
+        <span class="ex-total">${b.groups} ${b.groups === 1 ? "group" : "groups"} · ${totalTxt}</span>
+        <button class="link-btn ex-open" data-dim="${b.key}">Break down ›</button></div>
+      ${chart}</div>`;
+  }).join("");
+
+  panel.innerHTML = `
+    <div class="ex-toolbar">
+      <div class="seg ex-measures">${chips}</div>
+      <label class="field inline"><span>Compare to</span><select id="ex-cmp">${cmpOpts}</select></label>
+    </div>
+    ${banner}
+    ${kpis}
+    <div class="ex-grid">${cards}</div>`;
+
+  $$("[data-m]", panel).forEach((b) => b.onclick = () => { state.exMeasure = b.dataset.m; renderExplore(); });
+  $("#ex-cmp", panel).onchange = (e) => { state.exCompare = e.target.value || null; state.exDiff = !!e.target.value && state.exDiff; panelExplore(); };
+  const dbtn = $("#ex-diff", panel); if (dbtn) dbtn.onclick = () => { state.exDiff = !state.exDiff; renderExplore(); };
+  $$(".ex-open", panel).forEach((b) => b.onclick = () => { state.dimension = b.dataset.dim; state.tab = "breakdown"; renderReport(); });
+}
+
+/* horizontal bars for a 0..n ratio (attainment), coloured by the same thresholds as the ring */
+function pctBars(rows, key, { top = 10 } = {}) {
+  const data = rows.filter((r) => r[key] != null).slice(0, top);
+  if (!data.length) return `<p class="muted">No target set.</p>`;
+  const w = 760, rowH = 30, labelW = 150, gap = 70, barW = w - labelW - gap, h = data.length * rowH + 6;
+  let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
+  data.forEach((r, i) => {
+    const y = i * rowH + 4, v = Math.max(0, r[key] || 0), bw = Math.min(1, v) * barW;
+    const col = v >= 1 ? "var(--good)" : v >= 0.7 ? "#e08a00" : "var(--bad)";
+    svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r.name).slice(0, 22))}</text>`;
+    svg += `<rect x="${labelW}" y="${y + 7}" width="${barW}" height="14" rx="4" fill="var(--grid)"/>`;
+    svg += `<rect class="hb" x="${labelW}" y="${y + 7}" width="${Math.max(2, bw).toFixed(1)}" height="14" rx="4" fill="${col}"><title>${esc(r.name)}: ${esc(pct(v))}</title></rect>`;
+    svg += `<text class="lbl" x="${labelW + barW + 8}" y="${y + 19}">${esc(pct(v))}</text>`;
+  });
+  return `<div class="hchart">${svg}</svg></div>`;
 }
 
 function panelBreakdown() {

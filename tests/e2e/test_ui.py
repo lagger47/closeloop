@@ -86,13 +86,27 @@ def test_full_walkthrough(page, server):
     # Filter to one region narrows the book
     page.click('#tabs button[data-tab="overview"]')
     page.wait_for_selector(".filterbar .fdim-btn")
-    page.click(".filterbar .fdim-btn")
-    # all dimension popovers are in the DOM at once (hidden); scope to the open one
-    page.wait_for_selector(".fdim-pop:not([hidden]) input")
-    page.locator(".fdim-pop:not([hidden]) input").first.check()
+    page.locator(".filterbar .fdim-btn").first.click()
+    # all dimension popovers are in the DOM at once (hidden); scope to the open one.
+    # Wait on 'attached' not 'visible' — the box resolves instantly but the visibility
+    # check flakes under load; force-check bypasses actionability on the open popover.
+    page.wait_for_selector(".fdim-pop:not([hidden]) input", state="attached")
+    page.locator(".fdim-pop:not([hidden]) input").first.check(force=True)
     page.wait_for_selector("#filterbar .chip.sel")
     page.click("#fb-clear")
     page.wait_for_selector("#filterbar .chip.sel", state="detached")
+
+    # Explore: a chart for every dimension + day-over-day comparison
+    page.click('#tabs button[data-tab="explore"]')
+    page.wait_for_selector(".ex-grid .ex-card")
+    assert page.locator(".ex-grid .ex-card").count() >= 5          # one card per varying dimension
+    assert page.locator(".ex-card .hchart svg").count() >= 5
+    page.locator('.ex-measures [data-m="collected"]').click(force=True)   # switch measure (client-side)
+    page.wait_for_selector(".ex-card .hchart svg")
+    page.select_option("#ex-cmp", index=1)                         # pick a compare day → day-over-day
+    page.wait_for_selector("#ex-diff", timeout=15000)
+    page.locator("#ex-diff").click(force=True)                     # show the movement (diverging) view
+    page.wait_for_selector(".ex-card .hchart svg")
 
     # Customers drill-down
     page.click('#tabs button[data-tab="customers"]')

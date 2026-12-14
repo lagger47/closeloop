@@ -408,6 +408,27 @@ def create_app(db_path: str | None = None) -> FastAPI:
         res["period_labels"] = {p: period_label(p) for p in res["periods"]}
         return res
 
+    @app.get("/api/workspaces/{wid}/explore")
+    def explore(wid: str, as_of: str | None = None, compare: str | None = None,
+                filters: str | None = None, top: int = 10):
+        ws = ws_or_404(wid)
+        snaps, info = snapshots(wid)
+        if not snaps:
+            raise HTTPException(409, "Upload a daily global AR report first.")
+        periods = sorted(dict(snaps))
+        mapping = mapping_for(ws, dict(snaps)[periods[-1]], info)
+        amap = analyst_map(wid)
+        try:
+            prep = prepared(wid, snaps, mapping, amap)
+            res = ar.explore(snaps, mapping, amap, as_of=as_of, compare=compare,
+                             filters=parse_filters(filters), top=max(3, min(int(top), 25)),
+                             baseline=ws["settings"].get("baseline"), prepared=prep)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        res["currency"] = ws["settings"].get("currency", "USD")
+        res["period_labels"] = {p: period_label(p) for p in res["periods"]}
+        return res
+
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):
         ws = ws_or_404(wid)

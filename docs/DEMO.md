@@ -19,7 +19,18 @@ The **Overview** tab is the scrollable CFO view:
 
 Use the **‹ ›** buttons (or `[` / `]`) to step through the days and watch collections accumulate.
 
-## 3. Analysts — the collections contest
+## 3. Explore — a chart for every aspect
+
+The **Explore** tab turns the whole book into charts at once:
+
+- One card per dimension — credit/dispute analyst, AR owner, team, portfolio leader, region, country, plant, business unit, product group, customer group and customer — each a ranked bar chart.
+- Switch the **measure** across Total AR, past due, current, collected, deductions open/resolved, credit memos and baseline attainment; every card updates instantly, no reload.
+- Pick a **Compare to** day and hit *Show the change*: each card flips to **movement** — diverging bars showing who grew their book and who paid it down (green = the healthy direction). This day-over-day comparison, computed from the keyed snapshot diff, is the edge a static BI dashboard on the same data can't match.
+- Big values read in `$` (e.g. `$1.7M`); hover any bar for the exact amount to the cent. Click **Break down ›** on any card to jump straight to that dimension in Breakdown.
+
+![Explore — a chart for every dimension](img/ar-explore.png)
+
+## 4. Analysts — the collections contest
 
 The **Analysts** tab is a contest view, ranked by **attainment** against each analyst's baseline:
 
@@ -30,25 +41,25 @@ The **Analysts** tab is a contest view, ranked by **attainment** against each an
 
 ![Analysts contest](img/ar-analysts.png)
 
-## 4. Breakdown — any dimension
+## 5. Breakdown — any dimension
 
 Open **Breakdown** and pick a lens: credit analyst, dispute analyst, AR owner, team, portfolio leader, region, country, plant, business unit, product group, customer group or customer. You get a bar chart and a sortable table of every metric, with a **top-N** control (Top 5 / 10 / 20).
 
 ![Breakdown by region](img/ar-breakdown.png)
 
-## 5. Filter — the team-lead view
+## 6. Filter — the team-lead view
 
 The **Filter** bar (top of every tab) is built from your data. Open a dimension — say **Region** — and tick one value. Every view now recomputes for just that slice, so a team lead can filter to their region or team and see each analyst in it ranked. Filters stack; **Clear all** resets them.
 
-## 6. Customers
+## 7. Customers
 
 The **Customers** tab ranks customers by AR and by past due, with a full table of past-due %, collected and deductions — the drill-down for "which accounts are driving the number?".
 
-## 7. Mapping
+## 8. Mapping
 
 **Mapping** shows the customer → credit-analyst / dispute-analyst table. Edit any cell inline and **Save edits**, or **Upload mapping** to replace it from a file (try `samples/Analyst_Mapping.csv`). Credit analysts own the receivable; dispute analysts own deductions.
 
-## 8. Columns & rules
+## 9. Columns & rules
 
 **Columns & rules** is where you make it fit your ERP:
 
@@ -57,7 +68,7 @@ The **Customers** tab ranks customers by AR and by past due, with a full table o
 
 ![Columns and rules](img/ar-rules.png)
 
-## 9. Daily uploads & export
+## 10. Daily uploads & export
 
 **Daily uploads** lists every day's file (with a delete). Upload a new day here, via **Upload day**, or by dragging a file onto the window — collections and deduction resolutions come from the change between consecutive days.
 
