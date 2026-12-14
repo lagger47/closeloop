@@ -616,15 +616,24 @@ def generate_collections(seed: int = 5, days: int = 10, end: str = "2026-12-11")
     snapshots: list[tuple[str, pd.DataFrame]] = []
     cols = ["Company Code", "Document", "Document Type", "Customer", "Collections Analyst",
             "Net Due Date", "Open Amount", "Currency"]
+    def resolve_deduction(analyst: str) -> None:
+        mine = [v for v in open_inv if v["Collections Analyst"] == analyst and v["Document Type"] == "DA"]
+        if mine:
+            open_inv.remove(rng.choice(mine))
+
     for i, day in enumerate(biz):
         if i > 0:
             # Collect against the existing book first (so every drop is visible to the diff),
-            # then bill a little new business for the day.
+            # settle the odd deduction, then bill a little new business for the day.
             for analyst, scale, weights in COLL_ANALYSTS:
                 collect(analyst, scale * weights[i], day)
+                if rng.random() < 0.4:
+                    resolve_deduction(analyst)
             for analyst, _scale, _w in COLL_ANALYSTS:
                 for _ in range(rng.randint(1, 2)):
                     bill(analyst, day, past=rng.random() < 0.3)
+                if rng.random() < 0.3:  # occasionally raise a fresh deduction/dispute
+                    bill(analyst, day, past=True, doc_type="DA", amount=-round(rng.uniform(800, 5_000), 2))
         df = pd.DataFrame([{k: v[k] for k in cols} for v in open_inv], columns=cols)
         snapshots.append((day.isoformat(), df))
     return snapshots

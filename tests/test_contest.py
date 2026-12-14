@@ -99,8 +99,8 @@ def test_rules_classify_rows_and_only_invoices_count_as_the_book():
     board = {r["analyst"]: r for r in pos["leaderboard"]}
     # The book excludes the credit and deduction, so A's open book is just the 100 invoice.
     assert round(board["A"]["open"]) == 100
-    # Credits/deductions are reported separately, not as collections.
-    assert round(board["A"]["credits"]) == -40 and round(board["A"]["deductions"]) == -15
+    # Credits/deductions are reported separately (as positive magnitudes), not as collections.
+    assert round(board["A"]["credits"]) == 40 and round(board["A"]["deductions"]) == 15
     assert board["A"]["collected"] == 0.0 and board["B"]["collected"] == 0.0
 
     prev2 = contest.preview(df, mapping)
@@ -108,6 +108,32 @@ def test_rules_classify_rows_and_only_invoices_count_as_the_book():
     assert kinds["invoice"]["collectible"] and not kinds["credit"]["collectible"]
     assert kinds["invoice"]["rows"] == 2 and kinds["deduction"]["rows"] == 1
     json.dumps(pos, allow_nan=False)
+
+
+def test_deductions_resolved_is_the_drop_in_the_deduction_book():
+    cols = ["Analyst", "Invoice", "Due", "Open", "Doc Type"]
+    mapping = {
+        "analyst": "Analyst", "invoice": "Invoice", "amount": "Open", "due_date": "Due",
+        "default_type": "invoice", "collectible": ["invoice"],
+        "rules": [{"label": "Deduction", "type": "deduction", "match": "all",
+                   "when": [{"column": "Doc Type", "op": "==", "value": "DA"}]}],
+    }
+    day1 = pd.DataFrame([
+        ["A", "inv1", "2026-07-01", 500.0, "DR"],
+        ["A", "ded1", "2026-07-01", -120.0, "DA"],   # open deduction
+        ["A", "ded2", "2026-07-01", -80.0, "DA"],
+    ], columns=cols)
+    day2 = pd.DataFrame([
+        ["A", "inv1", "2026-07-01", 500.0, "DR"],
+        ["A", "ded2", "2026-07-01", -80.0, "DA"],    # ded1 (120) resolved, ded2 still open
+    ], columns=cols)
+    rep = contest.run([("2026-06-09", day1), ("2026-06-10", day2)], mapping)
+    a = next(r for r in rep["leaderboard"] if r["analyst"] == "A")
+    assert round(a["deductions"]) == 80           # outstanding deductions now (abs)
+    assert round(a["deductions_resolved"]) == 120  # ded1 cleared day-on-day
+    assert round(rep["team"]["deductions_resolved"]) == 120
+    assert a["open"] == 500.0 and a["pastdue_pct"] is not None
+    json.dumps(rep, allow_nan=False)
 
 
 def test_match_any_and_membership_ops():

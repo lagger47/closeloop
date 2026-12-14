@@ -213,11 +213,12 @@ def _as_of_date(value: str | None) -> date | None:
         return None
 
 
-def _parse_snapshot(df: pd.DataFrame, mapping: dict, as_of: str) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
-    """One snapshot -> (book grouped by key, per-analyst non-collectible breakdown, notes).
+def _parse_snapshot(df: pd.DataFrame, mapping: dict, as_of: str) -> tuple[pd.DataFrame, pd.DataFrame, dict, list[str]]:
+    """One snapshot -> (book grouped by key, per-analyst non-collectible breakdown, per-type keyed books, notes).
 
     Rows are first classified by the team's rules; only the collectible types (invoices by default)
-    make up the contest book. Credits, deductions and payments are summed per analyst for reporting.
+    make up the AR book. Credits, deductions and payments are summed per analyst for reporting, and
+    kept as per-key books so the day-on-day drop (e.g. deductions resolved) can be measured too.
     """
     notes: list[str] = []
     n = len(df)
@@ -260,7 +261,14 @@ def _parse_snapshot(df: pd.DataFrame, mapping: dict, as_of: str) -> tuple[pd.Dat
     other = frame[~coll_mask.reindex(frame.index, fill_value=True)]
     aux = (other.groupby(["analyst", "type"])["open"].sum().unstack(fill_value=0.0)
            if len(other) else pd.DataFrame())
-    return grouped, aux, notes
+    # Per-type keyed books (absolute open per item), so a type's day-on-day drop can be measured.
+    typed: dict[str, pd.DataFrame] = {}
+    if len(other):
+        o = other.assign(open_abs=other["open"].abs())
+        for t, grp in o.groupby("type"):
+            typed[t] = grp.groupby("key", sort=False).agg(analyst=("analyst", "first"),
+                                                          open_abs=("open_abs", "sum"))
+    return grouped, aux, typed, notes
 
 
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
@@ -287,6 +295,18 @@ def _collected(prior: pd.DataFrame, cur: pd.DataFrame) -> pd.DataFrame:
     return g[g["total"] > 0.004]
 
 
+def _resolved(prior: pd.DataFrame | None, cur: pd.DataFrame | None) -> pd.Series:
+    """Per-analyst drop in a non-collectible book between two days (e.g. deductions resolved)."""
+    if prior is None or not len(prior):
+        return pd.Series(dtype=float)
+    now = cur["open_abs"].rename("now") if cur is not None and len(cur) else pd.Series(dtype=float)
+    j = prior[["analyst", "open_abs"]].join(now, how="left")
+    j["now"] = j["now"].fillna(0.0)
+    j["resolved"] = (j["open_abs"] - j["now"]).clip(lower=0.0)
+    g = j.groupby("analyst")["resolved"].sum()
+    return g[g > 0.004]
+
+
 def _book(parsed: pd.DataFrame) -> pd.DataFrame:
     return parsed.groupby("analyst").agg(open=("open", "sum"), past=("past", "sum"), accounts=("open", "size"))
 
@@ -309,17 +329,20 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
 
     parsed: dict[str, pd.DataFrame] = {}
     aux: dict[str, pd.DataFrame] = {}
+    typed: dict[str, dict] = {}
     notes: list[str] = []
     for d, df in snaps:
-        parsed[d], aux[d], n = _parse_snapshot(df, mapping, d)
+        parsed[d], aux[d], typed[d], n = _parse_snapshot(df, mapping, d)
         for msg in n:
             if msg not in notes:
                 notes.append(msg)
 
-    # Collections for every day that has a prior snapshot.
+    # Collections (collectible book) and deductions resolved (deduction book) per day with a prior snapshot.
     daily: dict[str, pd.DataFrame] = {}
+    ded_daily: dict[str, pd.Series] = {}
     for i in range(1, len(snaps)):
         daily[dates[i]] = _collected(parsed[dates[i - 1]], parsed[dates[i]])
+        ded_daily[dates[i]] = _resolved(typed[dates[i - 1]].get("deduction"), typed[dates[i]].get("deduction"))
 
     cur_book = _book(parsed[as_of])
     today = daily.get(as_of, pd.DataFrame(columns=["total", "cur", "past"]).set_index(pd.Index([], name="analyst")))
@@ -331,6 +354,7 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
     prev_rank = _rank_map(prev_coll["total"]) if prev_coll is not None and len(prev_coll) else {}
 
     cur_aux = aux.get(as_of, pd.DataFrame())
+    ded_resolved = ded_daily.get(as_of, pd.Series(dtype=float))
     analysts = sorted(set(cur_book.index) | set(today.index) | set(cur_aux.index))
     leaderboard = []
     for a in analysts:
@@ -348,12 +372,14 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
                    and abs(cur_aux.loc[a, t]) > 0.004} if len(cur_aux) else {}
         leaderboard.append({
             "analyst": a, "collected": tot, "collected_current": cur_c, "collected_pastdue": past_c,
-            "open": open_a, "open_pastdue": past_a, "accounts": accts, "collection_rate": rate,
+            "open": open_a, "open_pastdue": past_a, "pastdue_pct": (past_a / open_a if open_a > 0 else None),
+            "accounts": accts, "collection_rate": rate,
             "rank": rank, "prev_rank": prev_r,
             "rank_delta": (prev_r - rank) if (rank and prev_r) else None,
             "is_new": prev_r is None and rank is not None,
-            "credits": noncoll.get("credit", 0.0), "deductions": noncoll.get("deduction", 0.0),
-            "payments": noncoll.get("payment", 0.0), "noncollectible": noncoll,
+            "credits": abs(noncoll.get("credit", 0.0)), "deductions": abs(noncoll.get("deduction", 0.0)),
+            "deductions_resolved": float(ded_resolved.get(a, 0.0)) if len(ded_resolved) else 0.0,
+            "payments": abs(noncoll.get("payment", 0.0)), "noncollectible": noncoll,
         })
     leaderboard.sort(key=lambda r: (r["rank"] is None, r["rank"] if r["rank"] else 0, -r["collected"]))
     for i, row in enumerate(leaderboard):
@@ -362,7 +388,7 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
 
     wow = _week_on_week(daily, dates, as_of)
     trend = _trend(daily, dates, as_of)
-    team = _team(today, cur_book, prev_coll, cur_aux)
+    team = _team(today, cur_book, prev_coll, cur_aux, ded_resolved)
     kpis = _kpis(team)
     score = _score(team)
     narrative = _narrative(leaderboard, wow, team, as_of, bool(prev_day))
@@ -452,22 +478,25 @@ def _trend(daily: dict[str, pd.DataFrame], dates: list[str], as_of: str) -> dict
 
 
 def _team(today: pd.DataFrame, cur_book: pd.DataFrame, prev_coll: pd.DataFrame | None,
-          cur_aux: pd.DataFrame | None = None) -> dict:
+          cur_aux: pd.DataFrame | None = None, ded_resolved: pd.Series | None = None) -> dict:
     collected = float(today["total"].sum()) if len(today) else 0.0
     collected_past = float(today["past"].sum()) if len(today) else 0.0
     prev_total = float(prev_coll["total"].sum()) if prev_coll is not None and len(prev_coll) else None
     leader = today["total"].idxmax() if len(today) and today["total"].max() > 0 else None
-    noncoll = {t: float(cur_aux[t].sum()) for t in cur_aux.columns} if cur_aux is not None and len(cur_aux) else {}
+    noncoll = {t: abs(float(cur_aux[t].sum())) for t in cur_aux.columns} if cur_aux is not None and len(cur_aux) else {}
+    open_tot = float(cur_book["open"].sum()) if len(cur_book) else 0.0
+    past_tot = float(cur_book["past"].sum()) if len(cur_book) else 0.0
     return {
         "collected": collected, "collected_pastdue": collected_past,
         "collected_current": collected - collected_past,
         "prev_collected": prev_total,
-        "open": float(cur_book["open"].sum()) if len(cur_book) else 0.0,
-        "open_pastdue": float(cur_book["past"].sum()) if len(cur_book) else 0.0,
+        "open": open_tot, "open_pastdue": past_tot,
+        "pastdue_pct": (past_tot / open_tot if open_tot > 0 else None),
         "analysts": int(len(cur_book)),
         "active": int((today["total"] > 0).sum()) if len(today) else 0,
         "leader": leader, "leader_amount": float(today["total"].get(leader, 0.0)) if leader else 0.0,
         "credits": noncoll.get("credit", 0.0), "deductions": noncoll.get("deduction", 0.0),
+        "deductions_resolved": float(ded_resolved.sum()) if ded_resolved is not None and len(ded_resolved) else 0.0,
         "payments": noncoll.get("payment", 0.0), "noncollectible": noncoll,
     }
 
