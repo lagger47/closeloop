@@ -62,6 +62,50 @@ def test_any_file_flow_with_two_months(client, tmp_path):
     assert reset["recipe"]["top_n"] != 15 or reset["notes"] == []
 
 
+def test_report_filters_by_customer_and_group(client, tmp_path):
+    s = _samples(tmp_path)
+    wid = client.post("/api/workspaces", json={"name": "Aging", "kind": "custom"}).json()["id"]
+    _upload(client, wid, s["Customer_Aging_Oct-26.xlsx"])
+    _upload(client, wid, s["Customer_Aging_Nov-26.xlsx"])
+
+    full = client.get(f"/api/workspaces/{wid}/report").json()
+    opts = {o["column"]: o for o in full["filter_options"]}
+    assert "Customer" in opts and "Sales Rep" in opts
+    assert full["active_filters"] == [] and full["unfiltered_rows"] == full["rows"]
+    total = full["kpis"][0]["value"]
+
+    # filter to one sales rep's book of customers
+    rep = opts["Sales Rep"]["values"][0]["value"]
+    f = json.dumps([{"column": "Sales Rep", "op": "in", "value": [rep]}])
+    one = client.get(f"/api/workspaces/{wid}/report?filters={f}").json()
+    assert one["rows"] < full["rows"] and one["kpis"][0]["value"] < total
+    assert one["active_filters"][0]["value"] == [rep]
+    assert one["unfiltered_rows"] == full["unfiltered_rows"]
+    # every breakdown row belongs to the selected rep
+    rep_bd = next(b for b in one["breakdowns"] if b["label"].lower().startswith("sales"))
+    assert [r["key"] for r in rep_bd["rows"]] == [rep]
+
+    # a group of two specific customers
+    c1, c2 = (v["value"] for v in opts["Customer"]["values"][:2])
+    f2 = json.dumps([{"column": "Customer", "op": "in", "value": [c1, c2]}])
+    two = client.get(f"/api/workspaces/{wid}/report?filters={f2}").json()
+    cust_bd = next(b for b in two["breakdowns"] if b["label"] == opts["Customer"]["label"])
+    assert sorted(r["key"] for r in cust_bd["rows"]) == sorted([c1, c2])
+
+    # filtered export only contains the selection
+    x = client.get(f"/api/workspaces/{wid}/export.xlsx?filters={f2}")
+    assert x.status_code == 200
+    wb = load_workbook(io.BytesIO(x.content))
+    data = "\n".join(str(c.value) for row in wb["Data"].iter_rows() for c in row if c.value is not None)
+    assert c1 in data and c2 in data
+
+    # bad filter payloads are rejected, unknown columns ignored
+    assert client.get(f"/api/workspaces/{wid}/report?filters=notjson").status_code == 422
+    assert client.get(f'/api/workspaces/{wid}/report?filters={json.dumps([{"column": "Sales Rep", "op": "sql", "value": "x"}])}').status_code == 422
+    nf = client.get(f'/api/workspaces/{wid}/report?filters={json.dumps([{"column": "Ghost", "op": "in", "value": ["x"]}])}').json()
+    assert nf["active_filters"] == [] and nf["rows"] == full["rows"]
+
+
 def test_unknown_file_auto_routes_to_builder(client):
     wb = Workbook()
     ws = wb.active

@@ -9,6 +9,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const state = {
   meta: null, workspaces: [], ws: null, period: null, report: null, tab: "overview",
   pnlMode: "prior", fluxFilter: "open", acctQuery: "", mapFilter: "review", expanded: new Set(),
+  builderFilters: [],
 };
 
 /* ------------------------------------------------------------------ utils */
@@ -232,6 +233,7 @@ function renderSidebar() {
 async function openWorkspace(id, period = null, tab = null) {
   try { state.ws = await api(`/api/workspaces/${id}`); } catch { state.ws = null; showView("welcome"); setHash(); return; }
   state.expanded.clear();
+  state.builderFilters = [];
   renderSidebar();
   $$('[data-bind="ws-name"]').forEach((e) => (e.textContent = state.ws.name));
   if (!state.ws.n_periods) { state.report = null; showView("empty"); setHash(); return; }
@@ -242,7 +244,10 @@ async function openWorkspace(id, period = null, tab = null) {
 async function loadReport(period, { quiet = false } = {}) {
   if (!quiet) { showView("report"); $("#panel").innerHTML = skeleton(); }
   try {
-    state.report = await api(`/api/workspaces/${state.ws.id}/report?period=${encodeURIComponent(period)}`);
+    const qs = new URLSearchParams({ period });
+    if (state.builderFilters.length) qs.set("filters", JSON.stringify(state.builderFilters));
+    state.report = await api(`/api/workspaces/${state.ws.id}/report?${qs}`);
+    state.builderFilters = state.report.active_filters || [];
   } catch (e) {
     if (period !== state.ws.latest_period) return loadReport(state.ws.latest_period, { quiet });
     toast("Could not build report", e.message, "err"); return;
@@ -281,8 +286,13 @@ function renderChrome() {
     setCount("#cnt-flux", r.flux.total, r.flux.total - r.flux.explained);
     setCount("#cnt-anom", r.anomalies.length, r.anomalies.filter((a) => !a.note.text).length);
   }
-  $("#exp-xlsx").href = `/api/workspaces/${state.ws.id}/export.xlsx?period=${r.period}`;
-  $("#exp-html").href = `/api/workspaces/${state.ws.id}/export.html?period=${r.period}`;
+  $("#exp-xlsx").href = `/api/workspaces/${state.ws.id}/export.xlsx?period=${r.period}${filterQS()}`;
+  $("#exp-html").href = `/api/workspaces/${state.ws.id}/export.html?period=${r.period}${filterQS()}`;
+}
+
+function filterQS() {
+  return kindOf() === "custom" && state.builderFilters.length
+    ? "&filters=" + encodeURIComponent(JSON.stringify(state.builderFilters)) : "";
 }
 
 function renderTabs() {
@@ -1062,12 +1072,68 @@ function drawAnyChart(el, c) {
 
 const fmtCell = (v, f) => (v === null || v === undefined || v === "" ? "" : ["money", "number", "pct", "days", "count"].includes(f) && typeof v === "number" ? fmtVal(v, f) : esc(v));
 
+function activeFilterValues(col) {
+  const f = state.builderFilters.find((x) => x.column === col);
+  return f && Array.isArray(f.value) ? f.value : [];
+}
+
+async function applyBuilderFilters() {
+  await loadReport(state.period, { quiet: true });
+  renderTab();
+}
+
+function setFilter(col, values) {
+  state.builderFilters = state.builderFilters.filter((x) => x.column !== col);
+  if (values.length) state.builderFilters.push({ column: col, op: "in", value: values });
+  applyBuilderFilters();
+}
+
+function toggleFilterValue(col, val) {
+  const cur = activeFilterValues(col);
+  setFilter(col, cur.includes(val) ? cur.filter((v) => v !== val) : [...cur, val]);
+}
+
+function clearBuilderFilters() {
+  if (!state.builderFilters.length) return;
+  state.builderFilters = [];
+  applyBuilderFilters();
+}
+
+function filterBar(r) {
+  const opts = r.filter_options || [];
+  if (!opts.length) return "";
+  const dim = opts.find((o) => o.column === state.filterDim) || opts[0];
+  state.filterDim = dim.column;
+  const picked = activeFilterValues(dim.column);
+  const chips = dim.values.map((v) => `<button class="fval ${picked.includes(v.value) ? "on" : ""}" data-fval="${esc(v.value)}">${esc(v.value)}<span class="fcount">${v.count}</span></button>`).join("");
+  const dimBtns = opts.map((o) => { const n = activeFilterValues(o.column).length; return `<button class="fdim ${o.column === dim.column ? "on" : ""}" data-fdim="${esc(o.column)}">${esc(o.label)}${n ? ` <span class="fbadge">${n}</span>` : ""}</button>`; }).join("");
+  const activeChips = state.builderFilters.flatMap((f) => { const lab = (opts.find((o) => o.column === f.column) || {}).label || f.column; return (f.value || []).map((v) => `<button class="chip sel" data-rcol="${esc(f.column)}" data-rval="${esc(v)}">${esc(lab)}: ${esc(v)} <b>✕</b></button>`); }).join("");
+  const on = state.builderFilters.length;
+  return `<div class="filterbar">
+    <div class="fb-head"><span class="fb-title">Filter by</span>${dimBtns}
+      <input class="fsearch" id="fsearch" placeholder="Search ${esc(dim.label.toLowerCase())}…" autocomplete="off">
+      ${on ? `<button class="btn btn-sm" id="fb-clear">Clear filters</button>` : ""}</div>
+    <div class="fvals" id="fvals">${chips}${dim.truncated ? `<span class="muted fmore">+${(dim.total - dim.values.length).toLocaleString()} more — type to search</span>` : ""}</div>
+    ${on ? `<div class="fb-active"><span class="muted">Showing</span>${activeChips}<span class="muted">· ${r.rows.toLocaleString()} of ${(r.unfiltered_rows || r.rows).toLocaleString()} rows · charts, totals and export reflect this selection</span></div>` : ""}
+  </div>`;
+}
+
+function bindFilterBar(el) {
+  $$("[data-fdim]", el).forEach((b) => b.addEventListener("click", () => { state.filterDim = b.dataset.fdim; renderTab(); }));
+  $$("[data-fval]", el).forEach((b) => b.addEventListener("click", () => toggleFilterValue(state.filterDim, b.dataset.fval)));
+  $$("[data-rcol]", el).forEach((b) => b.addEventListener("click", () => setFilter(b.dataset.rcol, activeFilterValues(b.dataset.rcol).filter((v) => v !== b.dataset.rval))));
+  const clr = $("#fb-clear", el); if (clr) clr.addEventListener("click", clearBuilderFilters);
+  const s = $("#fsearch", el);
+  if (s) s.addEventListener("input", () => { const q = s.value.trim().toLowerCase(); $$("#fvals .fval", el).forEach((c) => { c.style.display = c.textContent.toLowerCase().includes(q) ? "" : "none"; }); });
+}
+
 function renderBuilderDash(el) {
   const r = state.report;
   const cmp = r.comparison;
   const bd = r.breakdowns || [];
   el.innerHTML = `
     <p class="dash-title">${esc(r.title || "Report")} <span class="muted">· ${esc(r.source.filename)}${r.as_of ? " · as of " + esc(r.as_of) : ""} · ${r.rows.toLocaleString()} rows</span></p>
+    ${filterBar(r)}
     ${subKpis(r)}
     <div class="grid-2">
       <div class="stack">${(r.charts || []).map((c, i) => `<div class="card"><h3>${esc(c.title)}</h3><div data-chart="${i}" style="margin-top:8px"></div></div>`).join("")}</div>
@@ -1084,6 +1150,7 @@ function renderBuilderDash(el) {
     </div>
     ${bd.map((b, bi) => breakdownTable(b, bi)).join("")}`;
   (r.charts || []).forEach((c, i) => drawAnyChart($(`[data-chart="${i}"]`, el), c));
+  bindFilterBar(el);
   bindOverviewActions(el);
 }
 

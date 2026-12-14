@@ -116,3 +116,11 @@ def test_full_walkthrough(page, tmp_path):
     page.click('.port-card:has-text("Report builder")')
     page.wait_for_selector("text=Needs action")
     assert "Quarry Stone" in page.inner_text("main")
+
+    # filter to one sales rep's book and confirm the dashboard narrows
+    page.click('.fdim:has-text("Sales Rep")')
+    page.click(".fvals .fval >> nth=0")
+    page.wait_for_selector(".fb-active")
+    assert "reflect this selection" in page.inner_text(".fb-active")
+    page.click("#fb-clear")
+    page.wait_for_selector(".fb-active", state="detached")

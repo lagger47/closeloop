@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import date
@@ -123,7 +124,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
             return saved["recipe"], prof, saved["brief"]
         return builder.suggest_recipe(prof, info), prof, None
 
-    def make_custom_report(ws: dict, period: str | None) -> dict:
+    def make_custom_report(ws: dict, period: str | None, filters: list[dict] | None = None) -> dict:
         wid = ws["id"]
         periods = custom_periods(wid)
         if not periods:
@@ -133,7 +134,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(404, f"No data for {period}.")
         df, info, ds = load_frame(wid, period)
         recipe, _prof, _brief = effective_recipe(wid, df, info)
-        recipe = {**recipe, "as_of": recipe.get("as_of") or info.get("as_of")}
+        options = builder.filter_options(df, recipe)
+        valid = {o["column"] for o in options}
+        active = [f for f in (filters or []) if f.get("column") in valid]
+        recipe = {**recipe, "as_of": recipe.get("as_of") or info.get("as_of"),
+                  "filters": [*(recipe.get("filters") or []), *active]}
         i = periods.index(period)
         prior_df = prior_label = None
         if i > 0:
@@ -143,6 +148,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
             res = builder.run(df, recipe, prior_df=prior_df, prior_label=prior_label)
         except (ValueError, KeyError) as exc:
             raise HTTPException(422, f"Could not build the report: {exc}") from exc
+        res["filter_options"] = options
+        res["active_filters"] = active
+        res["unfiltered_rows"] = int(len(df))
         checks = [{"key": f"q{n}", "label": q["label"], "status": q["status"], "detail": q.get("detail", ""), "items": []}
                   for n, q in enumerate(res.get("quality", []))]
         fails = sum(c["status"] == "fail" for c in checks)
@@ -217,10 +225,28 @@ def create_app(db_path: str | None = None) -> FastAPI:
         ]
         return {**res, **base, "rec_kpis": k, "kpis": kpis, "checklist": checklist}
 
-    def make_report(wid: str, period: str | None) -> dict:
+    def parse_filters(raw: str | None) -> list[dict] | None:
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise HTTPException(422, "filters must be valid JSON") from exc
+        if not isinstance(data, list):
+            raise HTTPException(422, "filters must be a JSON array")
+        out = []
+        for f in data:
+            if isinstance(f, dict) and f.get("column"):
+                op = str(f.get("op", "in"))
+                if op not in ("in", "not in", "==", "!=", ">", "<", ">=", "<="):
+                    raise HTTPException(422, f"unsupported filter op {op!r}")
+                out.append({"column": str(f["column"]), "op": op, "value": f.get("value")})
+        return out or None
+
+    def make_report(wid: str, period: str | None, filters: list[dict] | None = None) -> dict:
         ws = ws_or_404(wid)
         if ws["kind"] == "custom":
-            return make_custom_report(ws, period)
+            return make_custom_report(ws, period, filters)
         if ws["kind"] == "bank_rec":
             return make_rec_report(ws, period)
         if ws["kind"] in ("ar", "ap"):
@@ -527,34 +553,39 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ report
     @app.get("/api/workspaces/{wid}/report")
-    def report(wid: str, period: str | None = None):
-        return make_report(wid, check_period(period) if period else None)
+    def report(wid: str, period: str | None = None, filters: str | None = None):
+        return make_report(wid, check_period(period) if period else None, parse_filters(filters))
 
     @app.get("/api/workspaces/{wid}/export.xlsx")
-    def export_xlsx(wid: str, period: str | None = None):
+    def export_xlsx(wid: str, period: str | None = None, filters: str | None = None):
+        p = check_period(period) if period else None
         if ws_or_404(wid)["kind"] == "bank_rec":
-            r = make_report(wid, check_period(period) if period else None)
+            r = make_report(wid, p)
             if r.get("missing"):
                 raise HTTPException(409, "Upload both files before exporting.")
             return Response(rec_excel(r), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             headers={"Content-Disposition": f'attachment; filename="bank_rec_{r["period"]}.xlsx"'})
         if ws_or_404(wid)["kind"] == "custom":
-            r = make_report(wid, check_period(period) if period else None)
+            r = make_report(wid, p, parse_filters(filters))
             data = builder.to_excel(r, r["workspace"]["company_name"])
             name = re.sub(r"[^A-Za-z0-9]+", "_", r.get("title") or "report").strip("_") or "report"
             return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             headers={"Content-Disposition": f'attachment; filename="{name}_{r["period"]}.xlsx"'})
-        r = make_report(wid, check_period(period) if period else None)
+        r = make_report(wid, p)
         name = re.sub(r"[^A-Za-z0-9]+", "_", r["workspace"]["name"]).strip("_") or "report"
         return Response(to_excel(r), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}_{r["period"]}_close_pack.xlsx"'})
 
     @app.get("/api/workspaces/{wid}/export.html", response_class=HTMLResponse)
-    def export_html(wid: str, period: str | None = None):
-        if ws_or_404(wid)["kind"] in ("custom", "bank_rec"):
-            r = make_report(wid, check_period(period) if period else None)
+    def export_html(wid: str, period: str | None = None, filters: str | None = None):
+        p = check_period(period) if period else None
+        if ws_or_404(wid)["kind"] == "custom":
+            r = make_report(wid, p, parse_filters(filters))
             return markdown_html(assistant.memo_offline(r), f"{r.get('title') or r['workspace']['name']} — {r['period_label']}")
-        return to_html(make_report(wid, check_period(period) if period else None))
+        if ws_or_404(wid)["kind"] == "bank_rec":
+            r = make_report(wid, p)
+            return markdown_html(assistant.memo_offline(r), f"{r.get('title') or r['workspace']['name']} — {r['period_label']}")
+        return to_html(make_report(wid, p))
 
     # ------------------------------------------------------------------ enhance
     @app.get("/api/workspaces/{wid}/accounts")

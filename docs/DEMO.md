@@ -44,6 +44,15 @@ Click **Build my report**. The setup is saved as this workspace's recipe.
 - **Needs action:** every row that breaks one of your rules.
 - **By Customer / By Sales Rep tables:** buckets, before/now, limit usage and flags.
 
+## 3a. Filter to a customer or a group
+
+Use the **Filter by** bar at the top of the dashboard:
+
+- Click **Customer** or **Sales Rep** (every grouping you set up appears as a button), then click one or more values. Type in the search box to find a name quickly.
+- Pick one customer to drill into just them, or several to compare a group — e.g. all of one sales rep's accounts, or your three biggest customers.
+- Everything recomputes for the selection: the KPI tiles, the aging and top-customer charts, the commentary and the Needs-action list. The chips at the bottom show what's applied and how many rows match.
+- **Export** then downloads exactly that filtered view. Click **Clear filters** to go back to the full file.
+
 ## 4. Next month: just drop the new file
 
 Upload the November file to the **same workspace**. The recipe is reused, and the comparison with October appears automatically: new customers, customers that are gone, the largest movers and aging drift.

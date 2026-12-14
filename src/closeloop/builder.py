@@ -2262,6 +2262,30 @@ def _prior_frame(
     return _prepare(prior_df, recipe, as_of=p_as_of), []
 
 
+def filter_options(df: pd.DataFrame, recipe: dict, limit: int = 60) -> list[dict]:
+    """Distinct values for each grouping dimension, so the UI can offer an interactive filter.
+
+    Values are returned most-common first, capped at ``limit`` per dimension. ``(blank)`` stands
+    for empty cells and matches the same label the grouping and filtering use.
+    """
+    recipe = _complete(recipe)
+    cols = recipe["columns"]
+    out = []
+    for dim in [x for x in recipe["dimensions"] if x in df.columns]:
+        vc = _key_text(df[dim]).value_counts()
+        values = [{"value": str(k), "count": int(v)} for k, v in vc.head(limit).items()]
+        out.append(
+            {
+                "column": dim,
+                "label": cols.get(dim, {}).get("label") or dim,
+                "values": values,
+                "total": int(len(vc)),
+                "truncated": int(len(vc)) > limit,
+            }
+        )
+    return out
+
+
 def run(
     df: pd.DataFrame, recipe: dict, prior_df: pd.DataFrame | None = None, prior_label: str | None = None
 ) -> dict:

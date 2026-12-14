@@ -23,6 +23,7 @@ You don't choose a report type. CloseLoop reads the file's columns and works out
 - **Bring your own report.** Upload last month's management accounts. CloseLoop finds the columns (actual, prior, budget, variance), matches each line to the ledger, and detects thousands or millions and per-line sign conventions. It then shows that, for example, *15/15 lines reconcile to your October report*. You can download any month in the same layout.
 - **Numbers you can defend.** Every commentary line comes from a computed figure. The optional AI layer is held to the same rule: if a model's draft contains a number that isn't in the data, CloseLoop throws the draft away and shows the verified answer.
 - **A close score, not just a report.** The Close Confidence Score (0–100) is built from data checks, explained variances, reviewed anomalies and the checklist. It tells a controller when the pack is ready to publish.
+- **Filter to a customer or a group.** On any Report Builder dashboard, filter by customer, sales rep, region or any grouping. Pick one or several and the KPIs, charts, commentary and Excel export all recompute for just that selection.
 - **Ask your data.** "Why did EBITDA change?", "Which customers are high risk?", "Any duplicate bills?" Each answer comes with a chart or table, drawn from the same verified numbers.
 - **Command centre.** Every entity and every report type on one screen, each with its score, headline and alerts.
 

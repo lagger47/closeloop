@@ -624,3 +624,25 @@ h3.sec { font-size: 15px; margin: 4px 0 10px; }
 .setup-grid .field input:not([type=checkbox]), .setup-grid .field select { width: 100%; min-width: 0; box-sizing: border-box; }
 .t.cols select, .t.cols input { max-width: 150px; width: 100%; box-sizing: border-box; }
 .t.cols td:first-child { min-width: 150px; }
+
+/* ---------------------------------------------------------- report builder filter bar */
+.filterbar { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); padding: 10px 12px; margin: 4px 0 16px; }
+.fb-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fb-title { font-size: 12.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.fdim { border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 4px 11px; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.fdim:hover { border-color: var(--ink); }
+.fdim.on { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.fbadge { background: var(--accent); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; line-height: 16px; }
+.fdim.on .fbadge { background: var(--surface); color: var(--ink); }
+.fsearch { flex: 1; min-width: 150px; height: 32px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 10px; background: var(--bg); color: var(--ink); font-size: 13px; }
+.fvals { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; max-height: 148px; overflow: auto; }
+.fval { border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 7px; padding: 4px 9px; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+.fval:hover { border-color: var(--ink); }
+.fval.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.fcount { font-size: 11px; opacity: .6; }
+.fval.on .fcount { opacity: .85; }
+.fmore { align-self: center; font-size: 12px; }
+.fb-active { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.chip.sel { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border: 1px solid var(--accent); color: var(--accent-ink); cursor: pointer; font-size: 12px; padding: 3px 8px; border-radius: 7px; }
+.chip.sel b { opacity: .6; font-weight: 600; }
+.chip.sel:hover b { opacity: 1; }
