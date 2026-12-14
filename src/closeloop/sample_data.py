@@ -8,6 +8,8 @@ missing accrual) so every feature of the report has something to show.
 from __future__ import annotations
 
 import random
+from datetime import date as _date
+from datetime import timedelta as _timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -528,8 +530,111 @@ def write_aging_samples(out_dir: str | Path, seed: int = 26) -> list[Path]:
     return [oct_path, nov_path, inv_path]
 
 
+# --------------------------------------------------------------------------- collections contest
+
+COLL_ANALYSTS = [
+    # name, per-unit scale, daily collection weights across the business days (the contest story)
+    ("Priya Natarajan", 5200, [5, 5, 4, 5, 5, 4, 5, 5, 5, 6]),   # steady leader, strong finish
+    ("Marcus Webb", 6400, [1, 1, 2, 2, 3, 4, 5, 6, 7, 8]),       # climbs through the week
+    ("Sofia Lindqvist", 4800, [3, 4, 3, 4, 3, 4, 3, 4, 4, 4]),   # steady mid
+    ("Elena Duarte", 4600, [4, 3, 4, 3, 4, 3, 3, 4, 4, 5]),      # overdue focus, finishes well
+    ("Tom Okafor", 6000, [6, 6, 5, 4, 3, 2, 1, 1, 0, 0]),        # fast start, goes quiet
+    ("Raj Malhotra", 3400, [2, 2, 2, 2, 2, 2, 2, 2, 2, 2]),      # light but consistent
+]
+COLL_CUSTOMERS = [
+    "Brightwater Logistics", "Quarry Stone Ltd", "Orchid Hospitality", "Granite Peak Mining",
+    "Silverline Rail", "Summit Outdoor", "Hollow Pine Furniture", "Foxglove Cosmetics",
+    "Redwood Media", "Jadeport Shipping", "Vantage Telecom", "Juniper Health Partners",
+    "Opal Dental Group", "Thistle Textiles", "Ember Robotics", "Cobalt Health Partners",
+    "Larkspur Hotels", "Northwind Retail Group", "Atlas Manufacturing", "Upland Wineries",
+]
+
+
+def _business_days(end: _date, n: int) -> list[_date]:
+    days: list[_date] = []
+    d = end
+    while len(days) < n:
+        if d.weekday() < 5:
+            days.append(d)
+        d -= _timedelta(days=1)
+    return list(reversed(days))
+
+
+def generate_collections(seed: int = 5, days: int = 10, end: str = "2026-12-11") -> list[tuple[str, pd.DataFrame]]:
+    """Daily SAP-style open-AR dumps (one row per still-open invoice) over ``days`` business days.
+
+    Simulated forward: each analyst starts with an open book, new invoices are billed daily, and each
+    day they pay down a crafted collection target (overdue first, then current). The contest engine then
+    derives each analyst's daily collections from the day-on-day drop in open balances.
+    """
+    rng = random.Random(seed)
+    biz = _business_days(_date.fromisoformat(end), days)
+    doc = [19_000_001]
+    open_inv: list[dict] = []
+
+    def bill(analyst: str, as_of: _date, past: bool | None = None) -> None:
+        if past is None:
+            past = rng.random() < 0.5
+        amount = round(rng.uniform(3_000, 48_000), 2)
+        due = as_of - _timedelta(days=rng.randint(5, 110)) if past else as_of + _timedelta(days=rng.randint(6, 45))
+        open_inv.append({
+            "Company Code": "1000", "Document": str(doc[0]), "Customer": rng.choice(COLL_CUSTOMERS),
+            "Collections Analyst": analyst, "Net Due Date": due.isoformat(),
+            "Open Amount": amount, "Currency": "USD"})
+        doc[0] += 1
+
+    # Opening book: a healthy spread per analyst as of the first snapshot.
+    for analyst, _scale, _w in COLL_ANALYSTS:
+        for _ in range(rng.randint(10, 14)):
+            bill(analyst, biz[0])
+
+    def collect(analyst: str, target: float, day: _date) -> None:
+        if target <= 0:
+            return
+        mine = [v for v in open_inv if v["Collections Analyst"] == analyst]
+        overdue = [v for v in mine if v["Net Due Date"] < day.isoformat()]
+        current = [v for v in mine if v["Net Due Date"] >= day.isoformat()]
+        rng.shuffle(overdue)
+        rng.shuffle(current)
+        got = 0.0
+        # Chase overdue first (that is the point of the contest), then current, up to the target.
+        for bucket, share in ((overdue, 0.6), (current, 1.0)):
+            cap = target * share
+            for v in bucket:
+                if got >= cap:
+                    break
+                open_inv.remove(v)
+                got += v["Open Amount"]
+
+    snapshots: list[tuple[str, pd.DataFrame]] = []
+    cols = ["Company Code", "Document", "Customer", "Collections Analyst", "Net Due Date", "Open Amount", "Currency"]
+    for i, day in enumerate(biz):
+        if i > 0:
+            # Collect against the existing book first (so every drop is visible to the diff),
+            # then bill a little new business for the day.
+            for analyst, scale, weights in COLL_ANALYSTS:
+                collect(analyst, scale * weights[i], day)
+            for analyst, _scale, _w in COLL_ANALYSTS:
+                for _ in range(rng.randint(1, 2)):
+                    bill(analyst, day, past=rng.random() < 0.3)
+        df = pd.DataFrame([{k: v[k] for k in cols} for v in open_inv], columns=cols)
+        snapshots.append((day.isoformat(), df))
+    return snapshots
+
+
+def write_collections_samples(out_dir: str | Path, **kw) -> list[Path]:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for day, df in generate_collections(**kw):
+        p = out / f"SAP_Open_AR_{day}.csv"
+        df.to_csv(p, index=False)
+        paths.append(p)
+    return paths
+
+
 def write_all_samples(out_dir: str | Path) -> list[Path]:
-    """Write every bundled sample file (ledger, AR, AP, team report, aging, bank rec) into ``out_dir``."""
+    """Write every bundled sample file (ledger, AR, AP, team report, aging, bank rec, contest) into ``out_dir``."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     paths = [*write_samples(out), write_register_sample(out, "ar"), write_register_sample(out, "ap"),
@@ -538,4 +643,5 @@ def write_all_samples(out_dir: str | Path) -> list[Path]:
     (out / "Bank_Statement_Nov-26.csv").write_bytes(bank)
     (out / "GL_Cash_Nov-26.csv").write_bytes(gl)
     paths += [out / "Bank_Statement_Nov-26.csv", out / "GL_Cash_Nov-26.csv"]
+    paths += write_collections_samples(out)
     return paths
