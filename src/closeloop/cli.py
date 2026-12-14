@@ -16,13 +16,7 @@ import pandas as pd
 from .engine import build_report
 from .export import to_excel, to_html
 from .ingest import IngestError, ingest_path
-from .sample_data import (
-    generate_bank_sample,
-    write_aging_samples,
-    write_register_sample,
-    write_samples,
-    write_team_report_sample,
-)
+from .sample_data import write_all_samples
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -33,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--db", default="closeloop.db")
+
+    sub.add_parser("desktop", help="Run CloseLoop in its own window (no browser)")
 
     d = sub.add_parser("demo", help="Write demo input files")
     d.add_argument("--out", default="samples")
@@ -56,14 +52,13 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run(create_app(args.db), host=args.host, port=args.port)
         return 0
 
+    if args.cmd == "desktop":
+        from .desktop import run as run_desktop
+
+        return run_desktop()
+
     if args.cmd == "demo":
-        paths = [*write_samples(args.out), write_register_sample(args.out, "ar"), write_register_sample(args.out, "ap"),
-                 write_team_report_sample(args.out), *write_aging_samples(args.out)]
-        bank, gl = generate_bank_sample()
-        out = Path(args.out)
-        (out / "Bank_Statement_Nov-26.csv").write_bytes(bank)
-        (out / "GL_Cash_Nov-26.csv").write_bytes(gl)
-        paths += [out / "Bank_Statement_Nov-26.csv", out / "GL_Cash_Nov-26.csv"]
+        paths = write_all_samples(args.out)
         print("\n".join(f"Wrote {p}" for p in paths))
         return 0
 

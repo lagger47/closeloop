@@ -1,0 +1,116 @@
+"""Desktop launcher: run CloseLoop in its own native window, with no browser and no terminal.
+
+This is what the packaged ``CloseLoop.exe`` runs. It starts the local server in a background
+thread (bound to 127.0.0.1 on a free port, so nothing is exposed on the network), keeps all data
+in a per-user folder, and opens a native desktop window pointed at it. If the native-window
+library is missing it falls back to the default browser, and ``CLOSELOOP_NO_WINDOW=1`` runs
+headless (used by the tests and the build check).
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+APP_NAME = "CloseLoop"
+WINDOW_W, WINDOW_H = 1440, 940
+
+
+def data_dir() -> Path:
+    """A stable, writable per-user folder for the database and sample files."""
+    override = os.environ.get("CLOSELOOP_HOME")
+    if override:
+        base: Path = Path(override)
+    elif sys.platform.startswith("win"):
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    d = base / APP_NAME
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _wait_until_up(port: int, timeout: float = 40.0) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with socket.create_connection(("127.0.0.1", port), 0.5):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
+
+def _ensure_samples(folder: Path) -> None:
+    if folder.exists():
+        return
+    try:
+        from .sample_data import write_all_samples
+
+        write_all_samples(folder)
+    except Exception:  # samples are a convenience; never block startup on them
+        pass
+
+
+def _idle(alive) -> None:
+    try:
+        while alive():
+            time.sleep(0.4)
+    except KeyboardInterrupt:
+        pass
+
+
+def run() -> int:
+    import uvicorn
+
+    from .api import create_app
+
+    home = data_dir()
+    db_path = str(home / "closeloop.db")
+    _ensure_samples(home / "samples")
+    port = int(os.environ.get("CLOSELOOP_PORT") or _free_port())
+    url = f"http://127.0.0.1:{port}/"
+
+    server = uvicorn.Server(uvicorn.Config(create_app(db_path), host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    if not _wait_until_up(port):
+        print("CloseLoop could not start its local server.", file=sys.stderr)
+        return 1
+
+    if os.environ.get("CLOSELOOP_NO_WINDOW"):
+        print(f"{APP_NAME} is running at {url}")
+        print(f"Your data and sample files are in: {home}")
+        _idle(thread.is_alive)
+        return 0
+
+    try:
+        import webview  # type: ignore
+    except ImportError:
+        import webbrowser
+
+        webbrowser.open(url)
+        print(f"{APP_NAME} is running at {url} — close this window to stop.")
+        print(f"Your data is in: {home}")
+        _idle(thread.is_alive)
+        return 0
+
+    webview.create_window(APP_NAME, url, width=WINDOW_W, height=WINDOW_H, min_size=(960, 640))
+    webview.start()  # blocks until the window is closed
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

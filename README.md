@@ -44,6 +44,17 @@ Click **Load the demo company**. You get five linked workspaces (close pack, rec
 
 To try your own data, run `closeloop demo --out samples` to write example input files, or drop in your own CSV/Excel. Common header names, debit/credit columns, title rows, total rows, parentheses negatives and periods in the filename are all handled.
 
+**Desktop app (own window, no browser, no Python needed to run it):**
+
+Build a single self-contained executable with [PyInstaller](https://pyinstaller.org):
+
+```bash
+pip install -e ".[desktop]"
+pyinstaller --noconfirm packaging/closeloop.spec   # or: ./build_exe.sh  (build_exe.bat on Windows)
+```
+
+This produces `dist/CloseLoop` (`dist/CloseLoop.exe` on Windows) — one file you can copy anywhere and double-click. It starts the server on a private loopback port, keeps data in a per-user folder (`%LOCALAPPDATA%\CloseLoop`), and opens the UI in a native window via [pywebview](https://pywebview.flowrl.com). `closeloop desktop` runs the same window mode from a dev install. Build each platform's binary on that platform.
+
 **Command line, no server:**
 
 ```bash

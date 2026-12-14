@@ -526,3 +526,16 @@ def write_aging_samples(out_dir: str | Path, seed: int = 26) -> list[Path]:
     inv_path = out / "Open_Invoices_Nov-26.xlsx"
     _write_open_invoices(inv_path, rows, seed)
     return [oct_path, nov_path, inv_path]
+
+
+def write_all_samples(out_dir: str | Path) -> list[Path]:
+    """Write every bundled sample file (ledger, AR, AP, team report, aging, bank rec) into ``out_dir``."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    paths = [*write_samples(out), write_register_sample(out, "ar"), write_register_sample(out, "ap"),
+             write_team_report_sample(out), *write_aging_samples(out)]
+    bank, gl = generate_bank_sample()
+    (out / "Bank_Statement_Nov-26.csv").write_bytes(bank)
+    (out / "GL_Cash_Nov-26.csv").write_bytes(gl)
+    paths += [out / "Bank_Statement_Nov-26.csv", out / "GL_Cash_Nov-26.csv"]
+    return paths

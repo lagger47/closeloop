@@ -1,6 +1,32 @@
 CloseLoop - month-end reporting on autopilot
 ============================================
 
+You can run CloseLoop two ways. Both keep all your data on your own machine.
+
+----------------------------------------------------------------------
+OPTION A - Build a standalone app (CloseLoop.exe), opens in its own window
+----------------------------------------------------------------------
+Best if you want one double-clickable file and no browser tab. You build it
+once; after that the app needs nothing installed (not even Python).
+
+1. Install Python 3.10 or newer (python.org). On Windows, tick "Add python.exe to PATH".
+2. Unzip this folder anywhere.
+3. Build it once:
+     Windows:      double-click build_exe.bat
+     Mac / Linux:  open a terminal in this folder and run  ./build_exe.sh
+   This takes a few minutes the first time and needs internet (to fetch the
+   build tools). When it finishes you have:
+     Windows:      dist\CloseLoop.exe
+     Mac / Linux:  dist/CloseLoop
+4. Double-click that file. CloseLoop opens in its own window.
+   You can copy it anywhere (Desktop, a USB stick) and run it on its own.
+
+Your data and sample files live in a CloseLoop folder in your user area
+(Windows: %LOCALAPPDATA%\CloseLoop). To reset for a demo, delete closeloop.db there.
+
+----------------------------------------------------------------------
+OPTION B - Run it directly (opens in your browser), no build step
+----------------------------------------------------------------------
 1. Install Python 3.10 or newer (python.org). On Windows, tick "Add python.exe to PATH".
 2. Unzip this folder anywhere.
 3. Start it:
@@ -8,6 +34,7 @@ CloseLoop - month-end reporting on autopilot
      Mac / Linux:  open a terminal in this folder and run  ./run.sh
    The first start installs dependencies (about a minute). Your browser opens at
    http://127.0.0.1:8000
+   (With Option B, your data is in closeloop.db in this folder.)
 
 Try it:
   - Click "Load the demo company" to see a close pack, receivables, payables,
@@ -23,5 +50,5 @@ Try it:
   - In the close pack, open the "My report" tab and upload samples/Management_Accounts_Oct-26.xlsx.
   - Press "/" in any report to ask questions about the data.
 
-Your data stays on your machine, in closeloop.db in this folder.
+Your data stays on your machine. Nothing is uploaded anywhere.
 See README.md for details and the optional Hugging Face AI setup.
