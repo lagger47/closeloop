@@ -70,6 +70,58 @@ def test_demo_dataset_is_a_real_contest():
     json.dumps(rep, allow_nan=False)
 
 
+def test_rules_classify_rows_and_only_invoices_count_as_the_book():
+    # Two teams can identify the same row differently; here: doc type + posting key.
+    cols = ["Analyst", "Invoice", "Due", "Open", "Doc Type", "PK"]
+    rows = [
+        ["A", "inv1", "2026-05-01", 100.0, "DR", "01"],   # invoice, overdue
+        ["A", "cm1", "2026-07-01", -40.0, "DG", "11"],    # credit memo (not a collection)
+        ["A", "ded1", "2026-07-01", -15.0, "DA", "17"],   # deduction
+        ["B", "inv2", "2026-07-01", 200.0, "DR", "01"],   # invoice, current
+    ]
+    df = pd.DataFrame(rows, columns=cols)
+    mapping = {
+        "analyst": "Analyst", "invoice": "Invoice", "amount": "Open", "due_date": "Due",
+        "default_type": "invoice", "collectible": ["invoice"],
+        "rules": [
+            {"label": "Credit memo", "type": "credit", "match": "all",
+             "when": [{"column": "Doc Type", "op": "==", "value": "DG"}]},
+            {"label": "Deduction", "type": "deduction", "match": "all",
+             "when": [{"column": "Doc Type", "op": "==", "value": "DA"},
+                      {"column": "PK", "op": "==", "value": "17"}]},
+        ],
+    }
+    types = contest.classify(df, mapping)
+    assert list(types) == ["invoice", "credit", "deduction", "invoice"]
+
+    prev = pd.DataFrame(rows, columns=cols)  # same book one day earlier
+    pos = contest.run([("2026-06-09", prev), ("2026-06-10", df)], mapping)
+    board = {r["analyst"]: r for r in pos["leaderboard"]}
+    # The book excludes the credit and deduction, so A's open book is just the 100 invoice.
+    assert round(board["A"]["open"]) == 100
+    # Credits/deductions are reported separately, not as collections.
+    assert round(board["A"]["credits"]) == -40 and round(board["A"]["deductions"]) == -15
+    assert board["A"]["collected"] == 0.0 and board["B"]["collected"] == 0.0
+
+    prev2 = contest.preview(df, mapping)
+    kinds = {t["type"]: t for t in prev2["types"]}
+    assert kinds["invoice"]["collectible"] and not kinds["credit"]["collectible"]
+    assert kinds["invoice"]["rows"] == 2 and kinds["deduction"]["rows"] == 1
+    json.dumps(pos, allow_nan=False)
+
+
+def test_match_any_and_membership_ops():
+    df = pd.DataFrame(
+        [["A", 10.0, "RV"], ["A", 20.0, "DZ"], ["A", 30.0, "ZZ"]],
+        columns=["Analyst", "Open", "Doc Type"])
+    mapping = {
+        "analyst": "Analyst", "amount": "Open", "default_type": "invoice", "collectible": ["invoice"],
+        "rules": [{"label": "Payment", "type": "payment", "match": "any",
+                   "when": [{"column": "Doc Type", "op": "in", "value": ["DZ", "DP"]}]}],
+    }
+    assert list(contest.classify(df, mapping)) == ["invoice", "payment", "invoice"]
+
+
 def test_bucket_columns_split_without_a_due_date():
     # A pre-bucketed customer-level dump (no invoice, no due date): current vs 90+ columns.
     cols = ["Analyst", "Customer", "Current", "90+"]

@@ -596,11 +596,37 @@ def _memo_rec(r: dict) -> str:
     return "\n".join(out)
 
 
+def _memo_collections(r: dict) -> str:
+    cur = r["workspace"]["currency"]
+    co = r["workspace"]["company_name"]
+    has_cd = any(w.get("credits") or w.get("deductions") for w in r.get("leaderboard", []))
+    out = [f"# {co} — collections contest, {r['period_label']}", "",
+           f"**{r['narrative']['headline']}**", "",
+           *[f"- {b['text']}" for b in r["narrative"]["bullets"]], "",
+           "## Leaderboard", "| Rank | Analyst | Collected | From current | From past due |"
+           + (" | Credits | Deductions |" if has_cd else " |"),
+           "|---:|---|---:|---:|---:|" + ("---:|---:|" if has_cd else "")]
+    for w in r.get("leaderboard", []):
+        row = (f"| {w['rank']} | {w['analyst']} | {money(w['collected'], cur)} | "
+               f"{money(w['collected_current'], cur)} | {money(w['collected_pastdue'], cur)} |")
+        if has_cd:
+            row += f" {money(w.get('credits', 0.0), cur)} | {money(w.get('deductions', 0.0), cur)} |"
+        out.append(row)
+    wow = [w for w in r.get("wow", []) if w.get("this_week") or w.get("last_week")]
+    if wow:
+        out += ["", "## Week on week", "| Analyst | This week | Last week | Change |", "|---|---:|---:|---:|",
+                *[f"| {w['analyst']} | {money(w['this_week'], cur)} | {money(w['last_week'], cur)} | "
+                  f"{money(w['delta'], cur)} |" for w in wow]]
+    return "\n".join(out)
+
+
 def memo_offline(r: dict) -> str:
     if r.get("kind") == "custom":
         return _memo_custom(r)
     if r.get("kind") == "bank_rec":
         return _memo_rec(r)
+    if r.get("kind") == "collections":
+        return _memo_collections(r)
     cur = r["workspace"]["currency"]
     co = r["workspace"]["company_name"]
     out = [f"# {co} — {r['period_label']} {'month-end report' if r.get('kind') not in ('ar', 'ap') else r['vocab']['title'].lower() + ' review'}",

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, assistant, builder, recon
+from . import __version__, assistant, builder, contest, recon
 from . import template as tpl
 from .engine import DEFAULT_CHECKLIST, build_report, period_label
 from .export import markdown_html, rec_excel, to_excel, to_html
@@ -34,17 +34,19 @@ REC_CHECKLIST = [("adjustments_posted", "Bank fees and interest booked in the GL
                  ("prepared", "Reconciliation prepared and attached to the close"),
                  ("approved", "Reviewed and approved by the controller")]
 PERIOD_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+DATE_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
+DATE_IN_NAME_RX = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 
 class WorkspaceIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap|custom|bank_rec)$")
+    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap|custom|bank_rec|collections)$")
 
 
 class WorkspacePatch(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     settings: dict | None = None
-    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap|custom|bank_rec)$")
+    kind: str | None = Field(default=None, pattern="^(ledger|ar|ap|custom|bank_rec|collections)$")
 
 
 class MappingIn(BaseModel):
@@ -85,6 +87,10 @@ class ChecklistIn(BaseModel):
     done: bool
 
 
+class CollMappingIn(BaseModel):
+    mapping: dict
+
+
 def create_app(db_path: str | None = None) -> FastAPI:
     db_path = db_path or os.environ.get("CLOSELOOP_DB", "closeloop.db")
     store = Store(db_path)
@@ -100,8 +106,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(404, "Workspace not found") from None
 
     def check_period(p: str) -> str:
-        if not PERIOD_RX.match(p):
-            raise HTTPException(422, "Period must look like YYYY-MM")
+        if not (PERIOD_RX.match(p) or DATE_RX.match(p)):
+            raise HTTPException(422, "Period must look like YYYY-MM or YYYY-MM-DD")
         return p
 
     def custom_periods(wid: str) -> list[str]:
@@ -225,6 +231,90 @@ def create_app(db_path: str | None = None) -> FastAPI:
         ]
         return {**res, **base, "rec_kpis": k, "kpis": kpis, "checklist": checklist}
 
+    # -------------------------------------------------------------- collections contest
+    def collections_ws(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        if ws["kind"] != "collections":
+            raise HTTPException(422, "This is only for a collections contest workspace.")
+        return ws
+
+    def collections_as_of(info: dict, fname: str) -> str | None:
+        """Pick the snapshot date from the file's as-of, else a YYYY-MM-DD in the filename."""
+        a = str(info.get("as_of") or "")[:10]
+        if DATE_RX.match(a):
+            return a
+        m = DATE_IN_NAME_RX.search(fname or "")
+        if m and DATE_RX.match(m.group(1)):
+            return m.group(1)
+        return None
+
+    def collections_snapshots(wid: str) -> tuple[list[tuple[str, object]], dict | None]:
+        snaps: list[tuple[str, object]] = []
+        info_latest: dict | None = None
+        for ds in store.get_all_datasets(wid):
+            try:
+                df, info = builder.read_any(ds["content"], ds["filename"], sheet=ds["info"].get("sheet"))
+            except IngestError:
+                continue
+            if df.empty:
+                continue
+            snaps.append((ds["period"], df))
+            info_latest = info
+        return snaps, info_latest
+
+    def collections_mapping(wid: str, df, info) -> dict:
+        saved = store.get_recipe(wid)
+        if saved:
+            return saved["recipe"]
+        return contest.suggest_mapping(builder.profile(df), info)
+
+    def upload_collections(wid: str, content: bytes, fname: str, period: str | None) -> dict:
+        try:
+            df, info = builder.read_any(content, fname)
+        except IngestError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if df.empty:
+            raise HTTPException(422, "No data rows found in the file.")
+        as_of = (check_period(period) if period else None) or collections_as_of(info, fname)
+        warnings = [] if as_of else ["No snapshot date found in the file or filename; filed under today."]
+        as_of = as_of or date.today().isoformat()
+        store.save_dataset(wid, as_of, fname, content, info, int(len(df)), warnings)
+        if store.get_recipe(wid) is None:
+            store.save_recipe(wid, contest.suggest_mapping(builder.profile(df), info))
+        return {"periods": [as_of], "rows": int(len(df)), "kind": "collections", "detected": None,
+                "warnings": warnings, "column_map": {}, "unmapped_accounts": [], "sign_convention": None,
+                "info": info, "mapping": store.get_recipe(wid)["recipe"], "roles": contest.ROLES,
+                "workspace": store.get_workspace(wid)}
+
+    def make_collections_report(ws: dict, period: str | None) -> dict:
+        wid = ws["id"]
+        snaps, info = collections_snapshots(wid)
+        if not snaps:
+            raise HTTPException(409, "Upload a daily SAP open-AR dump to start the contest.")
+        by_date = dict(snaps)
+        periods = sorted(by_date)
+        period = period or periods[-1]
+        if period not in by_date:
+            raise HTTPException(404, f"No snapshot for {period}.")
+        mapping = collections_mapping(wid, by_date[periods[-1]], info)
+        try:
+            res = contest.run(snaps, mapping, as_of=period)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        cur = ws["settings"].get("currency", "USD")
+        co = ws["settings"].get("company_name") or ws["name"]
+        checks = [{"key": f"note{i}", "label": n, "status": "warn", "detail": "", "items": []}
+                  for i, n in enumerate(res.get("notes", []))]
+        i = periods.index(period)
+        prior = periods[i - 1] if i > 0 else None
+        src = store.get_dataset(wid, period)
+        return {**res, "period": period, "period_label": period_label(period), "periods": periods,
+                "workspace": {"name": ws["name"], "company_name": co, "currency": cur},
+                "comparatives": {"prior": prior, "prior_label": period_label(prior) if prior else None},
+                "source": {"filename": src["filename"] if src else None,
+                           "uploaded_at": src["uploaded_at"] if src else None},
+                "checks": checks, "checklist": [], "mapping": mapping, "roles": contest.ROLES}
+
     def parse_filters(raw: str | None) -> list[dict] | None:
         if not raw:
             return None
@@ -249,6 +339,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
             return make_custom_report(ws, period, filters)
         if ws["kind"] == "bank_rec":
             return make_rec_report(ws, period)
+        if ws["kind"] == "collections":
+            return make_collections_report(ws, period)
         if ws["kind"] in ("ar", "ap"):
             docs = store.get_docs(wid)
             if docs.empty:
@@ -346,8 +438,14 @@ def create_app(db_path: str | None = None) -> FastAPI:
             name = "Halcyon Cloud · Receivables (demo)" if kind == "ar" else "Halcyon Cloud · Payables (demo)"
             ws = store.create_workspace(name, kind=kind)
             store.save_docs(ws["id"], register_snapshots(kind), "demo-generator", [])
+        elif kind == "collections":
+            from .sample_data import generate_collections
+            ws = store.create_workspace("Halcyon Cloud · Collections contest (demo)", kind="collections")
+            for day, df in generate_collections():
+                buf = df.to_csv(index=False).encode("utf-8")
+                upload_collections(ws["id"], buf, f"SAP_Open_AR_{day}.csv", day)
         else:
-            raise HTTPException(422, "kind must be ledger, ar, ap, custom or bank_rec")
+            raise HTTPException(422, "kind must be ledger, ar, ap, custom, bank_rec or collections")
         return store.get_workspace(ws["id"])
 
     @app.get("/api/portfolio")
@@ -389,9 +487,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
         content = await file.read()
         if len(content) > MAX_UPLOAD:
             raise HTTPException(413, "File is larger than 25 MB.")
+        fname = file.filename or "upload.csv"
+        if ws["kind"] == "collections":
+            return upload_collections(wid, content, fname, period)
         if period:
             period = parse_period(period) or check_period(period)
-        fname = file.filename or "upload.csv"
         kind, reason = ws["kind"], None
         if kind == "custom":
             return upload_custom(wid, content, fname, period, None)
@@ -551,6 +651,30 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(404, "Period not found") from None
         return Response(status_code=204)
 
+    @app.get("/api/workspaces/{wid}/collections/mapping")
+    def get_collections_mapping(wid: str):
+        collections_ws(wid)
+        snaps, info = collections_snapshots(wid)
+        if not snaps:
+            raise HTTPException(409, "Upload a daily SAP open-AR dump first.")
+        latest = dict(snaps)[sorted(dict(snaps))[-1]]
+        saved = store.get_recipe(wid)
+        mapping = saved["recipe"] if saved else contest.suggest_mapping(builder.profile(latest), info)
+        return {"mapping": mapping, "roles": contest.ROLES, "profile": builder.profile(latest),
+                "columns": list(latest.columns), "saved": saved is not None,
+                "preview": contest.preview(latest, mapping)}
+
+    @app.put("/api/workspaces/{wid}/collections/mapping")
+    def put_collections_mapping(wid: str, body: CollMappingIn):
+        collections_ws(wid)
+        m = body.mapping or {}
+        if not m.get("analyst"):
+            raise HTTPException(422, "Map the analyst column first so the app knows who to credit.")
+        snaps, _info = collections_snapshots(wid)
+        store.save_recipe(wid, m)
+        preview = contest.preview(dict(snaps)[sorted(dict(snaps))[-1]], m) if snaps else None
+        return {"mapping": m, "preview": preview}
+
     # ------------------------------------------------------------------ report
     @app.get("/api/workspaces/{wid}/report")
     def report(wid: str, period: str | None = None, filters: str | None = None):
@@ -571,6 +695,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
             name = re.sub(r"[^A-Za-z0-9]+", "_", r.get("title") or "report").strip("_") or "report"
             return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             headers={"Content-Disposition": f'attachment; filename="{name}_{r["period"]}.xlsx"'})
+        if ws_or_404(wid)["kind"] == "collections":
+            r = make_report(wid, p)
+            data = contest.to_excel(r, r["workspace"]["company_name"])
+            return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f'attachment; filename="collections_{r["period"]}.xlsx"'})
         r = make_report(wid, p)
         name = re.sub(r"[^A-Za-z0-9]+", "_", r["workspace"]["name"]).strip("_") or "report"
         return Response(to_excel(r), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -582,7 +711,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if ws_or_404(wid)["kind"] == "custom":
             r = make_report(wid, p, parse_filters(filters))
             return markdown_html(assistant.memo_offline(r), f"{r.get('title') or r['workspace']['name']} — {r['period_label']}")
-        if ws_or_404(wid)["kind"] == "bank_rec":
+        if ws_or_404(wid)["kind"] in ("bank_rec", "collections"):
             r = make_report(wid, p)
             return markdown_html(assistant.memo_offline(r), f"{r.get('title') or r['workspace']['name']} — {r['period_label']}")
         return to_html(make_report(wid, p))

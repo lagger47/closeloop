@@ -31,6 +31,125 @@ ROLES = [
 ]
 _SINGLE = ("analyst", "amount", "customer", "invoice", "due_date", "days", "as_of")
 
+# Item types a row can be classified into. Teams define their own rules (on doc type, posting key,
+# anything) that map a row to one of these; only the "collectible" types count toward the book/contest.
+TYPES = [
+    {"type": "invoice", "label": "Invoice"},
+    {"type": "credit", "label": "Credit memo"},
+    {"type": "deduction", "label": "Deduction / dispute"},
+    {"type": "payment", "label": "Payment on account"},
+    {"type": "other", "label": "Other"},
+]
+TYPE_LABEL = {t["type"]: t["label"] for t in TYPES}
+# Operators a rule condition can use (shown in the setup UI).
+OPS = [
+    {"op": "in", "label": "is one of"}, {"op": "not in", "label": "is not one of"},
+    {"op": "==", "label": "equals"}, {"op": "!=", "label": "does not equal"},
+    {"op": "contains", "label": "contains"}, {"op": "startswith", "label": "starts with"},
+    {"op": ">", "label": ">"}, {"op": "<", "label": "<"}, {"op": ">=", "label": "≥"}, {"op": "<=", "label": "≤"},
+]
+_DEFAULT_TYPE = "invoice"
+
+
+def _norm(x: object) -> str:
+    return str(x).strip().casefold()
+
+
+def _cond_mask(df: pd.DataFrame, cond: dict) -> pd.Series:
+    """One condition -> boolean Series. Codes (doc type, posting key) compare case/space-insensitively."""
+    col = cond.get("column")
+    if not col or col not in df.columns:
+        return pd.Series(False, index=df.index)
+    op = str(cond.get("op", "==")).strip().lower()
+    val = cond.get("value")
+    if op in (">", "<", ">=", "<="):
+        n = _num(df[col])
+        try:
+            v = float(val)
+        except (TypeError, ValueError):
+            return pd.Series(False, index=df.index)
+        cmp = {">": n > v, "<": n < v, ">=": n >= v, "<=": n <= v}[op]
+        return cmp.fillna(False).astype(bool)
+    text = df[col].astype(str).str.strip().str.casefold()
+    if op in ("in", "not in"):
+        vals = {_norm(x) for x in (val if isinstance(val, (list, tuple)) else [val])}
+        m = text.isin(vals)
+        return (~m if op == "not in" else m).astype(bool)
+    if op in ("==", "=", "eq", "is"):
+        return (text == _norm(val)).astype(bool)
+    if op in ("!=", "<>", "ne"):
+        return (text != _norm(val)).astype(bool)
+    if op == "contains":
+        return text.str.contains(_norm(val), na=False, regex=False).astype(bool)
+    if op in ("startswith", "starts_with", "starts with"):
+        return text.str.startswith(_norm(val)).astype(bool)
+    return pd.Series(False, index=df.index)
+
+
+def _rule_mask(df: pd.DataFrame, rule: dict) -> pd.Series:
+    conds = rule.get("when") or []
+    if not conds:
+        return pd.Series(False, index=df.index)
+    match = str(rule.get("match", "all")).lower()
+    combined = _cond_mask(df, conds[0])
+    for c in conds[1:]:
+        m = _cond_mask(df, c)
+        combined = (combined | m) if match == "any" else (combined & m)
+    return combined
+
+
+def classify(df: pd.DataFrame, mapping: dict) -> pd.Series:
+    """Label every row with an item type using the team's rules (first match wins, else the default)."""
+    default = mapping.get("default_type") or _DEFAULT_TYPE
+    rules = mapping.get("rules") or []
+    out = pd.Series([default] * len(df), index=df.index, dtype=object)
+    if not rules:
+        return out
+    remaining = pd.Series(True, index=df.index)
+    for rule in rules:
+        take = remaining & _rule_mask(df, rule)
+        label = rule.get("type") or rule.get("label") or default
+        out = out.mask(take, label)
+        remaining = remaining & ~take
+    return out
+
+
+def collectible_set(mapping: dict) -> set[str] | None:
+    """Types that count toward the book. None means 'count every row' (no rules configured)."""
+    c = mapping.get("collectible")
+    if c:
+        return {str(x) for x in c}
+    if mapping.get("rules"):
+        return {mapping.get("default_type") or _DEFAULT_TYPE}
+    return None
+
+
+def _row_amount(df: pd.DataFrame, mapping: dict) -> pd.Series:
+    buckets = [b for b in mapping.get("buckets", []) if b in df.columns]
+    if mapping.get("amount") in df.columns:
+        return _num(df[mapping["amount"]]).fillna(0.0)
+    if buckets:
+        return pd.DataFrame({b: _num(df[b]).fillna(0.0) for b in buckets}, index=df.index).sum(axis=1)
+    return pd.Series(0.0, index=df.index)
+
+
+def preview(df: pd.DataFrame, mapping: dict) -> dict:
+    """Live count/amount per item type for the setup screen, so a team can see their rules land right."""
+    labels = dict(TYPE_LABEL)
+    for r in (mapping.get("rules") or []):
+        if r.get("type"):
+            labels.setdefault(r["type"], r.get("label") or r["type"])
+    types = classify(df, mapping)
+    amt = _row_amount(df, mapping)
+    coll = collectible_set(mapping)
+    rows = []
+    for t, idx in types.groupby(types).groups.items():
+        sub = amt.loc[idx]
+        rows.append({"type": t, "label": labels.get(t, str(t)), "rows": int(len(idx)),
+                     "amount": float(sub.sum()), "collectible": coll is None or t in coll})
+    rows.sort(key=lambda r: -abs(r["amount"]))
+    return {"types": rows, "collectible": None if coll is None else sorted(coll), "total_rows": int(len(df))}
+
 
 def suggest_mapping(profile: list[dict], info: dict | None = None) -> dict:
     """Best-guess column mapping from a profiled SAP dump."""
@@ -63,8 +182,26 @@ def suggest_mapping(profile: list[dict], info: dict | None = None) -> dict:
             if p["type"] in ("text", "category") and p["name"] not in (m.get("customer"),):
                 m["analyst"] = p["name"]
                 break
+    m["default_type"] = _DEFAULT_TYPE
+    m["collectible"] = [_DEFAULT_TYPE]
+    m.setdefault("rules", _seed_rules(profile))
     _ = names
     return m
+
+
+def _seed_rules(profile: list[dict]) -> list[dict]:
+    """A starter rule set when a document-type column is present (teams edit it on the setup screen)."""
+    doc = match_column("document type", profile) or match_column("doc type", profile) or match_column("blart", profile)
+    if not doc:
+        return []
+    return [
+        {"label": "Credit memo", "type": "credit", "match": "any",
+         "when": [{"column": doc, "op": "in", "value": ["DG", "CR", "credit memo", "credit"]}]},
+        {"label": "Deduction / dispute", "type": "deduction", "match": "any",
+         "when": [{"column": doc, "op": "in", "value": ["DA", "deduction", "dispute", "chargeback"]}]},
+        {"label": "Payment on account", "type": "payment", "match": "any",
+         "when": [{"column": doc, "op": "in", "value": ["DZ", "payment", "on account"]}]},
+    ]
 
 
 def _as_of_date(value: str | None) -> date | None:
@@ -76,8 +213,12 @@ def _as_of_date(value: str | None) -> date | None:
         return None
 
 
-def _parse_snapshot(df: pd.DataFrame, mapping: dict, as_of: str) -> tuple[pd.DataFrame, list[str]]:
-    """One snapshot -> rows of (key, analyst, customer, open, cur, past), grouped by key."""
+def _parse_snapshot(df: pd.DataFrame, mapping: dict, as_of: str) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """One snapshot -> (book grouped by key, per-analyst non-collectible breakdown, notes).
+
+    Rows are first classified by the team's rules; only the collectible types (invoices by default)
+    make up the contest book. Credits, deductions and payments are summed per analyst for reporting.
+    """
     notes: list[str] = []
     n = len(df)
     analyst = _key_text(df[mapping["analyst"]]) if mapping.get("analyst") in df.columns else pd.Series(
@@ -102,15 +243,24 @@ def _parse_snapshot(df: pd.DataFrame, mapping: dict, as_of: str) -> tuple[pd.Dat
     else:
         raise ValueError("Map an open-amount column or the aging bucket columns so the app can value the book.")
 
-    out = pd.DataFrame(
-        {"key": key, "analyst": analyst, "customer": customer,
+    item_type = classify(df, mapping)
+    coll = collectible_set(mapping)
+    coll_mask = pd.Series(True, index=df.index) if coll is None else item_type.isin(coll)
+
+    frame = pd.DataFrame(
+        {"key": key, "analyst": analyst, "customer": customer, "type": item_type,
          "open": open_amt.fillna(0.0), "cur": cur.fillna(0.0), "past": past.fillna(0.0)}
     )
-    out = out[out["open"].abs() > 0.004]
-    grouped = out.groupby("key", sort=False).agg(
+    frame = frame[frame["open"].abs() > 0.004]
+    book = frame[coll_mask.reindex(frame.index, fill_value=True)]
+    grouped = book.groupby("key", sort=False).agg(
         analyst=("analyst", "first"), customer=("customer", "first"),
         open=("open", "sum"), cur=("cur", "sum"), past=("past", "sum"))
-    return grouped, notes
+
+    other = frame[~coll_mask.reindex(frame.index, fill_value=True)]
+    aux = (other.groupby(["analyst", "type"])["open"].sum().unstack(fill_value=0.0)
+           if len(other) else pd.DataFrame())
+    return grouped, aux, notes
 
 
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
@@ -158,9 +308,10 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
     idx = dates.index(as_of)
 
     parsed: dict[str, pd.DataFrame] = {}
+    aux: dict[str, pd.DataFrame] = {}
     notes: list[str] = []
     for d, df in snaps:
-        parsed[d], n = _parse_snapshot(df, mapping, d)
+        parsed[d], aux[d], n = _parse_snapshot(df, mapping, d)
         for msg in n:
             if msg not in notes:
                 notes.append(msg)
@@ -179,7 +330,8 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
     today_rank = _rank_map(today["total"]) if len(today) else {}
     prev_rank = _rank_map(prev_coll["total"]) if prev_coll is not None and len(prev_coll) else {}
 
-    analysts = sorted(set(cur_book.index) | set(today.index))
+    cur_aux = aux.get(as_of, pd.DataFrame())
+    analysts = sorted(set(cur_book.index) | set(today.index) | set(cur_aux.index))
     leaderboard = []
     for a in analysts:
         tot = float(today["total"].get(a, 0.0)) if len(today) else 0.0
@@ -192,12 +344,16 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
         rate = tot / prior_open if prior_open > 0 else None
         rank = today_rank.get(a)
         prev_r = prev_rank.get(a)
+        noncoll = {t: float(cur_aux.loc[a, t]) for t in cur_aux.columns if a in cur_aux.index
+                   and abs(cur_aux.loc[a, t]) > 0.004} if len(cur_aux) else {}
         leaderboard.append({
             "analyst": a, "collected": tot, "collected_current": cur_c, "collected_pastdue": past_c,
             "open": open_a, "open_pastdue": past_a, "accounts": accts, "collection_rate": rate,
             "rank": rank, "prev_rank": prev_r,
             "rank_delta": (prev_r - rank) if (rank and prev_r) else None,
             "is_new": prev_r is None and rank is not None,
+            "credits": noncoll.get("credit", 0.0), "deductions": noncoll.get("deduction", 0.0),
+            "payments": noncoll.get("payment", 0.0), "noncollectible": noncoll,
         })
     leaderboard.sort(key=lambda r: (r["rank"] is None, r["rank"] if r["rank"] else 0, -r["collected"]))
     for i, row in enumerate(leaderboard):
@@ -206,17 +362,47 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, as_of: str | N
 
     wow = _week_on_week(daily, dates, as_of)
     trend = _trend(daily, dates, as_of)
-    team = _team(today, cur_book, prev_coll)
+    team = _team(today, cur_book, prev_coll, cur_aux)
     kpis = _kpis(team)
     score = _score(team)
     narrative = _narrative(leaderboard, wow, team, as_of, bool(prev_day))
+    types_present = sorted({t for r in leaderboard for t in r["noncollectible"]})
 
     return {
         "kind": "collections", "as_of": as_of,
         "leaderboard": leaderboard, "wow": wow, "trend": trend, "team": team,
         "kpis": kpis, "score": score, "narrative": narrative, "notes": notes,
         "has_prior": bool(prev_day), "analyst_count": len(analysts),
+        "type_labels": {t: TYPE_LABEL.get(t, t) for t in types_present}, "noncollectible_types": types_present,
     }
+
+
+def to_excel(report: dict, company: str) -> bytes:
+    """A simple workbook: leaderboard, week-on-week and the daily trend for the chosen day."""
+    import io
+
+    cur = report.get("workspace", {}).get("currency", "USD")
+    board = pd.DataFrame([{
+        "Rank": r["rank"], "Analyst": r["analyst"], f"Collected ({cur})": round(r["collected"], 2),
+        "From current": round(r["collected_current"], 2), "From past due": round(r["collected_pastdue"], 2),
+        "Credits": round(r.get("credits", 0.0), 2), "Deductions": round(r.get("deductions", 0.0), 2),
+        "Open book": round(r["open"], 2), "Overdue": round(r["open_pastdue"], 2), "Accounts": r["accounts"],
+    } for r in report.get("leaderboard", [])])
+    wow = pd.DataFrame([{
+        "Analyst": w["analyst"], "This week": round(w["this_week"], 2), "Last week": round(w["last_week"], 2),
+        "Change": round(w["delta"], 2), "Rank move": w.get("rank_delta"),
+    } for w in report.get("wow", [])])
+    trend = pd.DataFrame([{"Date": p["date"], "Collected": round(p["total"], 2),
+                           "From past due": round(p["pastdue"], 2)} for p in report.get("trend", {}).get("points", [])])
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xl:
+        (board if len(board) else pd.DataFrame({"Analyst": []})).to_excel(xl, sheet_name="Leaderboard", index=False)
+        if len(wow):
+            wow.to_excel(xl, sheet_name="Week on week", index=False)
+        if len(trend):
+            trend.to_excel(xl, sheet_name="Daily trend", index=False)
+    _ = company
+    return buf.getvalue()
 
 
 def _window(dates: list[str], as_of: str, back: int) -> list[str]:
@@ -265,11 +451,13 @@ def _trend(daily: dict[str, pd.DataFrame], dates: list[str], as_of: str) -> dict
     return {"id": "trend", "title": "Collections per day", "points": pts}
 
 
-def _team(today: pd.DataFrame, cur_book: pd.DataFrame, prev_coll: pd.DataFrame | None) -> dict:
+def _team(today: pd.DataFrame, cur_book: pd.DataFrame, prev_coll: pd.DataFrame | None,
+          cur_aux: pd.DataFrame | None = None) -> dict:
     collected = float(today["total"].sum()) if len(today) else 0.0
     collected_past = float(today["past"].sum()) if len(today) else 0.0
     prev_total = float(prev_coll["total"].sum()) if prev_coll is not None and len(prev_coll) else None
     leader = today["total"].idxmax() if len(today) and today["total"].max() > 0 else None
+    noncoll = {t: float(cur_aux[t].sum()) for t in cur_aux.columns} if cur_aux is not None and len(cur_aux) else {}
     return {
         "collected": collected, "collected_pastdue": collected_past,
         "collected_current": collected - collected_past,
@@ -279,6 +467,8 @@ def _team(today: pd.DataFrame, cur_book: pd.DataFrame, prev_coll: pd.DataFrame |
         "analysts": int(len(cur_book)),
         "active": int((today["total"] > 0).sum()) if len(today) else 0,
         "leader": leader, "leader_amount": float(today["total"].get(leader, 0.0)) if leader else 0.0,
+        "credits": noncoll.get("credit", 0.0), "deductions": noncoll.get("deduction", 0.0),
+        "payments": noncoll.get("payment", 0.0), "noncollectible": noncoll,
     }
 
 

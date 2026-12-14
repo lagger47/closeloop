@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from calendar import month_name
 from dataclasses import dataclass, field
+from datetime import date
 
 import pandas as pd
 
@@ -122,7 +123,13 @@ def _pct_change(cur, base) -> float | None:
 
 
 def period_label(p: str) -> str:
-    y, m = p.split("-")
+    parts = p.split("-")
+    if len(parts) == 3:  # a daily snapshot date, YYYY-MM-DD
+        try:
+            return date.fromisoformat(p).strftime("%d %b %Y")
+        except ValueError:
+            return p
+    y, m = parts
     return f"{month_name[int(m)]} {y}"
 
 

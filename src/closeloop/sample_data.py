@@ -572,26 +572,33 @@ def generate_collections(seed: int = 5, days: int = 10, end: str = "2026-12-11")
     doc = [19_000_001]
     open_inv: list[dict] = []
 
-    def bill(analyst: str, as_of: _date, past: bool | None = None) -> None:
+    def bill(analyst: str, as_of: _date, past: bool | None = None, doc_type: str = "DR",
+             amount: float | None = None) -> None:
         if past is None:
             past = rng.random() < 0.5
-        amount = round(rng.uniform(3_000, 48_000), 2)
+        if amount is None:
+            amount = round(rng.uniform(3_000, 48_000), 2)
         due = as_of - _timedelta(days=rng.randint(5, 110)) if past else as_of + _timedelta(days=rng.randint(6, 45))
         open_inv.append({
-            "Company Code": "1000", "Document": str(doc[0]), "Customer": rng.choice(COLL_CUSTOMERS),
-            "Collections Analyst": analyst, "Net Due Date": due.isoformat(),
-            "Open Amount": amount, "Currency": "USD"})
+            "Company Code": "1000", "Document": str(doc[0]), "Document Type": doc_type,
+            "Customer": rng.choice(COLL_CUSTOMERS), "Collections Analyst": analyst,
+            "Net Due Date": due.isoformat(), "Open Amount": amount, "Currency": "USD"})
         doc[0] += 1
 
-    # Opening book: a healthy spread per analyst as of the first snapshot.
+    # Opening book: a healthy spread of invoices per analyst as of the first snapshot.
     for analyst, _scale, _w in COLL_ANALYSTS:
         for _ in range(rng.randint(10, 14)):
             bill(analyst, biz[0])
+        # A couple of open credit memos (DG) and a deduction/dispute (DA) that sit on the book.
+        for _ in range(rng.randint(1, 2)):
+            bill(analyst, biz[0], past=False, doc_type="DG", amount=-round(rng.uniform(1_500, 9_000), 2))
+        bill(analyst, biz[0], past=True, doc_type="DA", amount=-round(rng.uniform(800, 5_000), 2))
 
     def collect(analyst: str, target: float, day: _date) -> None:
         if target <= 0:
             return
-        mine = [v for v in open_inv if v["Collections Analyst"] == analyst]
+        # Only real invoices (DR) are collectible; credit memos and deductions stay on the book.
+        mine = [v for v in open_inv if v["Collections Analyst"] == analyst and v["Document Type"] == "DR"]
         overdue = [v for v in mine if v["Net Due Date"] < day.isoformat()]
         current = [v for v in mine if v["Net Due Date"] >= day.isoformat()]
         rng.shuffle(overdue)
@@ -607,7 +614,8 @@ def generate_collections(seed: int = 5, days: int = 10, end: str = "2026-12-11")
                 got += v["Open Amount"]
 
     snapshots: list[tuple[str, pd.DataFrame]] = []
-    cols = ["Company Code", "Document", "Customer", "Collections Analyst", "Net Due Date", "Open Amount", "Currency"]
+    cols = ["Company Code", "Document", "Document Type", "Customer", "Collections Analyst",
+            "Net Due Date", "Open Amount", "Currency"]
     for i, day in enumerate(biz):
         if i > 0:
             # Collect against the existing book first (so every drop is visible to the diff),

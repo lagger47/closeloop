@@ -20,7 +20,7 @@ import pandas as pd
 from .engine import DEFAULT_SETTINGS
 from .ingest import LINE_COLUMNS
 
-KINDS = ("ledger", "ar", "ap", "custom", "bank_rec")
+KINDS = ("ledger", "ar", "ap", "custom", "bank_rec", "collections")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -140,7 +140,7 @@ class Store:
         st = {**DEFAULT_SETTINGS, "company_name": name, **(settings or {})}
         with self.tx() as c:
             if kind not in (None, *KINDS):
-                raise ValueError("Workspace type must be ledger, ar, ap or custom.")
+                raise ValueError("Workspace type must be one of: " + ", ".join(KINDS) + ".")
             c.execute("INSERT INTO workspaces (id, name, created_at, settings, kind) VALUES (?,?,?,?,?)",
                       (wid, name, _now(), json.dumps(st), kind))
             self._audit(c, wid, "workspace.created", name)
@@ -174,7 +174,7 @@ class Store:
 
     def set_kind(self, wid: str, kind: str) -> None:
         if kind not in KINDS:
-            raise ValueError("Workspace type must be ledger, ar, ap or custom.")
+            raise ValueError("Workspace type must be one of: " + ", ".join(KINDS) + ".")
         with self.tx() as c:
             c.execute("UPDATE workspaces SET kind = ? WHERE id = ?", (kind, wid))
             self._audit(c, wid, "workspace.type", kind)
@@ -286,6 +286,15 @@ class Store:
             return None
         return {"period": r["period"], "filename": r["filename"], "content": bytes(r["content"]),
                 "info": json.loads(r["info"] or "{}"), "uploaded_at": r["uploaded_at"]}
+
+    def get_all_datasets(self, wid: str) -> list[dict]:
+        """Every stored dataset for a workspace, oldest period first (used by the daily contest)."""
+        self.get_workspace(wid)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM datasets WHERE workspace_id = ? ORDER BY period", (wid,)).fetchall()
+        return [{"period": r["period"], "filename": r["filename"], "content": bytes(r["content"]),
+                 "info": json.loads(r["info"] or "{}"), "uploaded_at": r["uploaded_at"]} for r in rows]
 
     def save_rec_file(self, wid: str, period: str, side: str, filename: str, content: bytes, rows: int,
                       warnings: list[str]) -> None:
