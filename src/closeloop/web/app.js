@@ -43,7 +43,7 @@ function tone(v, polarity) {
   return (v > 0) === (polarity > 0) ? "good" : "bad";
 }
 const arrow = (v) => (v > 0 ? "▲" : v < 0 ? "▼" : "");
-const periodLabel = (p) => { const [y, m] = p.split("-"); return `${MONTHS[+m - 1]} ${y}`; };
+const periodLabel = (p) => { const [y, m, d] = p.split("-"); return d ? `${+d} ${MONTHS[+m - 1]} ${y}` : `${MONTHS[+m - 1]} ${y}`; };
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 async function api(path, opts = {}) {
@@ -196,9 +196,10 @@ const TAB_SETS = {
   ap: [["overview", "Overview"], ["aging", "Aging"], ["parties", "Vendors"], ["items", "Open items"], ["controls", "Close & controls"], ["history", "History"]],
   bank_rec: [["overview", "Reconciliation"], ["recitems", "Reconciling items"], ["matches", "Matches"], ["controls", "Checks & sign-off"], ["history", "History"]],
   custom: [["overview", "Dashboard"], ["setup", "Columns & brief"], ["data", "Data"], ["controls", "Checks"], ["history", "History"]],
+  collections: [["overview", "Leaderboard"], ["wow", "Week on week"], ["setup", "Columns & rules"], ["history", "Daily uploads"]],
 };
 const kindOf = () => (state.report && state.report.kind) || (state.ws && state.ws.kind) || "ledger";
-const KIND_LABEL = { ledger: "Month-end close", ar: "Receivables", ap: "Payables", custom: "Report builder", bank_rec: "Bank reconciliation" };
+const KIND_LABEL = { ledger: "Month-end close", ar: "Receivables", ap: "Payables", custom: "Report builder", bank_rec: "Bank reconciliation", collections: "Collections contest" };
 
 function setHash() {
   if (state.view === "home") { history.replaceState(null, "", "#/home"); return; }
@@ -273,7 +274,7 @@ function renderChrome() {
   $("#prev-period").disabled = i <= 0;
   $("#next-period").disabled = i >= r.periods.length - 1;
   const setCount = (id, total, open) => { const el = $(id); if (!el) return; el.textContent = total ? (open || "✓") : ""; el.className = "count" + (open ? " alert" : ""); };
-  if (r.kind === "custom") {
+  if (r.kind === "custom" || r.kind === "collections") {
     // nothing to count
   } else if (r.kind === "bank_rec") {
     const all = (r.unmatched_bank || []).concat(r.unmatched_gl || []);
@@ -286,6 +287,7 @@ function renderChrome() {
     setCount("#cnt-flux", r.flux.total, r.flux.total - r.flux.explained);
     setCount("#cnt-anom", r.anomalies.length, r.anomalies.filter((a) => !a.note.text).length);
   }
+  const ulabel = $("#upload-label"); if (ulabel) ulabel.textContent = r.kind === "collections" ? "Upload day" : r.kind === "bank_rec" ? "Upload files" : "Upload month";
   $("#exp-xlsx").href = `/api/workspaces/${state.ws.id}/export.xlsx?period=${r.period}${filterQS()}`;
   $("#exp-html").href = `/api/workspaces/${state.ws.id}/export.html?period=${r.period}${filterQS()}`;
 }
@@ -322,6 +324,8 @@ function renderTab() {
     ? { overview: renderRecOverview, recitems: renderRecItems, matches: renderRecMatches, controls: renderControls, history: renderHistory }
     : state.report.kind === "custom"
     ? { overview: renderBuilderDash, setup: renderBuilderSetup, data: renderBuilderData, controls: renderControls, history: renderHistory }
+    : state.report.kind === "collections"
+    ? { overview: renderContest, wow: renderContestWow, setup: renderContestSetup, history: renderHistory }
     : sub
     ? { overview: renderSubOverview, aging: renderAging, parties: renderParties, items: renderItems, controls: renderSubControls, history: renderHistory }
     : { overview: renderOverview, pnl: renderPnl, flux: renderFlux, anomalies: renderAnomalies, accounts: renderAccounts, myreport: renderMyReport, controls: renderControls, enhance: renderEnhance, history: renderHistory };
@@ -1261,6 +1265,180 @@ async function renderBuilderSetup(el) {
 }
 
 
+/* ------------------------------------------------------------------ collections contest */
+const MEDAL = ["🥇", "🥈", "🥉"];
+
+function rankMove(d) {
+  if (d === null || d === undefined || d === 0) return '<span class="rk-flat" title="No change">–</span>';
+  return d > 0 ? `<span class="rk-up" title="Up ${d}">▲ ${d}</span>` : `<span class="rk-down" title="Down ${-d}">▼ ${-d}</span>`;
+}
+
+function contestUpload() {
+  return `<label class="dropzone coll-drop"><input type="file" data-coll-file accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
+    <b>Upload a daily SAP open-AR dump</b><span>The app reads the snapshot date from the file or its name and adds it to the contest. History stays.</span>
+    <span class="btn btn-sm btn-primary">Choose file</span></label>`;
+}
+function bindContestUpload(el) {
+  $$("input[data-coll-file]", el).forEach((i) => i.addEventListener("change", (e) => { if (e.target.files[0]) uploadFile(e.target.files[0]); e.target.value = ""; }));
+}
+
+function renderContest(el) {
+  const r = state.report, sc = r.score, board = r.leaderboard;
+  const hasCd = board.some((w) => w.credits || w.deductions);
+  const top = board.slice(0, 3);
+  const podium = top.map((w, i) => `<div class="podium p${i}"><div class="medal">${MEDAL[i]}</div><div class="pname">${esc(w.analyst)}</div>
+     <div class="pamt">${money(w.collected, { compact: true })}</div>
+     <div class="muted" style="font-size:11.5px">${money(w.collected_pastdue, { compact: true })} overdue · ${rankMove(w.rank_delta)}</div></div>`).join("");
+  el.innerHTML = `
+    <p class="headline">${esc(r.narrative.headline)}</p>
+    ${subKpis(r)}
+    ${top.length ? `<div class="podium-row">${podium}</div>` : ""}
+    <div class="grid-2">
+      <div class="stack">
+        <div class="card"><div class="card-head"><div><h3>Leaderboard · ${esc(r.period_label)}</h3><p class="sub">Collected on the day, per analyst</p></div></div><div id="coll-board"></div></div>
+        <div class="card"><h3>Collections per day</h3><p class="sub">Team total, and the part cleared from past due</p><div id="coll-trend"></div></div>
+      </div>
+      <div class="stack">
+        <div class="card"><div class="score-wrap">${ring(sc.value)}<div><div class="score-grade">${esc(sc.grade)}</div><div class="muted" style="font-size:12.5px">${esc(sc.components[0].label)}</div></div></div></div>
+        ${narrativeCard(r)}
+        <div class="card"><h3>Add the next day</h3><p class="sub">Each daily dump adds a snapshot and recomputes the contest.</p>${contestUpload()}</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px"><h3>Every analyst</h3><p class="sub">Ranked by collections on ${esc(r.period_label)}${hasCd ? " · credits and deductions shown separately, never counted as collections" : ""}</p>
+      <div class="table-wrap" style="box-shadow:none"><table class="t"><thead><tr><th class="lft">#</th><th class="lft">Analyst</th><th>Collected</th><th>From current</th><th>From past due</th>${hasCd ? "<th>Credits</th><th>Deductions</th>" : ""}<th>Open book</th><th>Overdue</th><th>Accounts</th><th class="lft">W/W</th></tr></thead><tbody>
+      ${board.map((w) => `<tr><td class="lft"><b>${w.rank}</b> ${w.rank <= 3 ? MEDAL[w.rank - 1] : ""}</td><td class="lft"><b>${esc(w.analyst)}</b>${w.is_new ? ' <span class="chip good">new</span>' : ""}</td>
+        <td><b>${money(w.collected)}</b></td><td>${money(w.collected_current)}</td><td>${money(w.collected_pastdue)}</td>
+        ${hasCd ? `<td class="muted">${w.credits ? money(w.credits) : "–"}</td><td class="muted">${w.deductions ? money(w.deductions) : "–"}</td>` : ""}
+        <td>${money(w.open, { compact: true })}</td><td>${money(w.open_pastdue, { compact: true })}</td><td>${w.accounts}</td><td class="lft">${rankMove(w.rank_delta)}</td></tr>`).join("")}
+      </tbody></table></div></div>`;
+  barChart($("#coll-board", el), { labels: board.map((w) => w.analyst), series: [{ label: "Collected", values: board.map((w) => w.collected) }], format: "money", title: "Collected today" });
+  const t = r.trend;
+  lineChart($("#coll-trend", el), { labels: t.points.map((p) => p.date.slice(5)), series: [
+    { label: "Collected", values: t.points.map((p) => p.total), color: "var(--s1)" },
+    { label: "From past due", values: t.points.map((p) => p.pastdue), color: "var(--s2)" },
+  ] });
+  bindContestUpload(el);
+  bindOverviewActions(el);
+}
+
+function renderContestWow(el) {
+  const r = state.report;
+  const rows = r.wow.filter((w) => w.this_week || w.last_week);
+  if (!rows.length) { el.innerHTML = '<div class="card"><p class="muted">Two days of uploads build the first daily numbers; a second week builds the week-on-week view.</p></div>'; return; }
+  el.innerHTML = `<div class="card"><div class="card-head"><div><h3>Week on week</h3><p class="sub">Last 7 days versus the 7 before, per analyst · ending ${esc(r.period_label)}</p></div></div><div id="wow-chart"></div></div>
+    <div class="card" style="margin-top:16px"><h3>Detail</h3>
+      <div class="table-wrap" style="box-shadow:none"><table class="t"><thead><tr><th class="lft">#</th><th class="lft">Analyst</th><th>This week</th><th>Last week</th><th>Change</th><th>% change</th><th class="lft">Rank move</th></tr></thead><tbody>
+      ${rows.map((w) => `<tr><td class="lft"><b>${w.rank ?? "–"}</b></td><td class="lft"><b>${esc(w.analyst)}</b></td><td>${money(w.this_week)}</td><td>${money(w.last_week)}</td>
+        <td class="${w.delta >= 0 ? "good" : "bad"}">${money(w.delta, { signed: true })}</td><td class="${w.delta >= 0 ? "good" : "bad"}">${w.delta_pct === null || w.delta_pct === undefined ? "–" : pct(w.delta_pct, true)}</td><td class="lft">${rankMove(w.rank_delta)}</td></tr>`).join("")}
+      </tbody></table></div></div>`;
+  barChart($("#wow-chart", el), { labels: rows.map((w) => w.analyst), series: [{ label: "Change", values: rows.map((w) => w.delta) }], format: "money", diverging: true, title: "Week-on-week change" });
+}
+
+async function renderContestSetup(el) {
+  el.innerHTML = '<div class="skel" style="height:300px"></div>';
+  let st;
+  try { st = await api(`/api/workspaces/${state.ws.id}/collections/mapping`); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const m = st.mapping || {}, cols = st.columns || [];
+  const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${String(v) === String(cur ?? "") ? "selected" : ""}>${esc(label)}</option>`;
+  const colOpts = (cur) => opt("", cur, "—") + cols.map((c) => opt(c, cur)).join("");
+  const buckets = m.buckets || [];
+  const rolesHtml = st.roles.map((ro) => ro.key === "bucket"
+    ? `<label class="field"><span>${esc(ro.label)}</span><div class="chip-pick">${cols.map((c) => `<label><input type="checkbox" data-bucket value="${esc(c)}" ${buckets.includes(c) ? "checked" : ""}><span>${esc(c)}</span></label>`).join("")}</div><small class="muted">${esc(ro.hint)}</small></label>`
+    : `<label class="field"><span>${esc(ro.label)}</span><select data-role="${ro.key}">${colOpts(m[ro.key])}</select><small class="muted">${esc(ro.hint)}</small></label>`).join("");
+  state.collRules = JSON.parse(JSON.stringify(m.rules || []));
+  state.collDefault = m.default_type || "invoice";
+  state.collCollectible = m.collectible || ["invoice"];
+  state.collCols = cols;
+  el.innerHTML = `<div class="stack">
+    <div class="card"><h3>Map your SAP columns</h3><p class="sub">${esc(st.preview ? st.preview.total_rows.toLocaleString() + " rows" : "")} · tells the contest who to credit and how to value the book. Saved and reused for every daily upload.</p>
+      <div class="settings-grid">${rolesHtml}</div></div>
+
+    <div class="card"><div class="card-head"><div><h3>Classification rules</h3><p class="sub">How a row is identified — invoice, credit memo, deduction, payment. Each team is different: match on document type, posting key or anything. Rules run top to bottom; the first match wins.</p></div><button class="btn btn-sm" id="rule-add">Add rule</button></div>
+      <div id="rules"></div>
+      <div class="settings-grid one" style="margin-top:10px">
+        <label class="field"><span>Anything else counts as</span><select id="coll-default">${contestTypeOpts(state.collDefault)}</select></label>
+        <div class="field"><span>Counts toward the contest book (collectible)</span><div class="chip-pick" id="coll-collectible">${contestTypes().map((t) => `<label><input type="checkbox" value="${t.type}" ${state.collCollectible.includes(t.type) ? "checked" : ""}><span>${esc(t.label)}</span></label>`).join("")}</div></div>
+      </div></div>
+
+    <div class="card"><div class="card-head"><div><h3>Preview</h3><p class="sub">How your rules classify the latest dump</p></div><button class="btn btn-primary" id="coll-save">Save &amp; rebuild</button></div>
+      <div id="coll-preview">${contestPreviewHtml(st.preview)}</div></div>
+  </div>`;
+  renderRules($("#rules", el));
+  $("#rule-add", el).addEventListener("click", () => { state.collRules.push({ label: "New rule", type: "credit", match: "all", when: [{ column: cols[0] || "", op: "==", value: "" }] }); renderRules($("#rules", el)); });
+  $("#coll-save", el).addEventListener("click", () => saveContestMapping(el, st));
+}
+
+function contestTypes() { return [{ type: "invoice", label: "Invoice" }, { type: "credit", label: "Credit memo" }, { type: "deduction", label: "Deduction / dispute" }, { type: "payment", label: "Payment on account" }, { type: "other", label: "Other" }]; }
+function contestTypeOpts(cur) { return contestTypes().map((t) => `<option value="${t.type}" ${t.type === cur ? "selected" : ""}>${esc(t.label)}</option>`).join(""); }
+const CONTEST_OPS = [["in", "is one of"], ["not in", "is not one of"], ["==", "equals"], ["!=", "does not equal"], ["contains", "contains"], ["startswith", "starts with"], [">", ">"], ["<", "<"], [">=", "≥"], ["<=", "≤"]];
+
+function renderRules(host) {
+  const colList = state.collCols || [];
+  host.innerHTML = state.collRules.map((rule, ri) => `
+    <div class="rule" data-ri="${ri}">
+      <div class="rule-head"><input class="rule-label" data-rlabel value="${esc(rule.label || "")}" placeholder="Rule name">
+        <span class="muted">is a</span><select data-rtype>${contestTypeOpts(rule.type)}</select>
+        <span class="muted">when</span><select data-rmatch>${["all", "any"].map((x) => `<option value="${x}" ${(rule.match || "all") === x ? "selected" : ""}>${x === "all" ? "all match" : "any match"}</option>`).join("")}</select>
+        <button class="btn btn-sm btn-danger" data-rdel>Remove</button></div>
+      <div class="rule-conds">${(rule.when || []).map((c, ci) => ruleCondHtml(c, ci, colList)).join("")}</div>
+      <button class="btn btn-sm" data-cadd>+ condition</button>
+    </div>`).join("") || '<p class="muted">No rules yet — every row is treated as the default type. Add a rule to split out credits and deductions.</p>';
+  $$(".rule", host).forEach((rl) => {
+    const ri = +rl.dataset.ri;
+    $("[data-rdel]", rl).addEventListener("click", () => { state.collRules.splice(ri, 1); renderRules(host); });
+    $("[data-cadd]", rl).addEventListener("click", () => { state.collRules[ri].when.push({ column: colList[0] || "", op: "==", value: "" }); renderRules(host); });
+    $("[data-rlabel]", rl).addEventListener("input", (e) => { state.collRules[ri].label = e.target.value; });
+    $("[data-rtype]", rl).addEventListener("change", (e) => { state.collRules[ri].type = e.target.value; });
+    $("[data-rmatch]", rl).addEventListener("change", (e) => { state.collRules[ri].match = e.target.value; });
+    $$(".cond", rl).forEach((cd) => {
+      const ci = +cd.dataset.ci;
+      $("[data-ccol]", cd).addEventListener("change", (e) => { state.collRules[ri].when[ci].column = e.target.value; });
+      $("[data-cop]", cd).addEventListener("change", (e) => { state.collRules[ri].when[ci].op = e.target.value; });
+      $("[data-cval]", cd).addEventListener("input", (e) => { state.collRules[ri].when[ci].value = e.target.value; });
+      $("[data-cdel]", cd).addEventListener("click", () => { state.collRules[ri].when.splice(ci, 1); renderRules(host); });
+    });
+  });
+}
+
+function ruleCondHtml(c, ci, cols) {
+  const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
+  const val = Array.isArray(c.value) ? c.value.join(", ") : (c.value ?? "");
+  return `<div class="cond" data-ci="${ci}">
+    <select data-ccol>${cols.map((col) => opt(col, c.column)).join("")}</select>
+    <select data-cop>${CONTEST_OPS.map(([v, l]) => opt(v, c.op || "==", l)).join("")}</select>
+    <input data-cval value="${esc(val)}" placeholder="value, or a, b, c">
+    <button class="btn btn-sm btn-danger" data-cdel>×</button></div>`;
+}
+
+function contestPreviewHtml(pv) {
+  if (!pv || !pv.types.length) return '<p class="muted">Upload a dump to preview.</p>';
+  return `<div class="legend aging-legend" style="margin-bottom:8px">${pv.types.map((t) => `<span><i class="sq" style="background:${t.collectible ? "var(--s1)" : "var(--muted)"}"></i>${esc(t.label)} <b class="num">${t.rows}</b> row${t.rows === 1 ? "" : "s"} · ${money(t.amount, { compact: true })}${t.collectible ? "" : " · excluded"}</span>`).join("")}</div>`;
+}
+
+async function saveContestMapping(el, st) {
+  const mapping = { ...(st.mapping || {}) };
+  $$("[data-role]", el).forEach((s) => { const k = s.dataset.role; if (s.value) mapping[k] = s.value; else delete mapping[k]; });
+  mapping.buckets = $$("[data-bucket]:checked", el).map((i) => i.value);
+  mapping.rules = state.collRules.map((rule) => ({
+    ...rule,
+    when: (rule.when || []).map((c) => {
+      const listOp = c.op === "in" || c.op === "not in";
+      const v = Array.isArray(c.value) ? c.value.join(", ") : String(c.value ?? "");
+      return { column: c.column, op: c.op, value: listOp ? v.split(",").map((s) => s.trim()).filter(Boolean) : v };
+    }),
+  }));
+  mapping.default_type = $("#coll-default", el).value;
+  mapping.collectible = $$("#coll-collectible input:checked", el).map((i) => i.value);
+  if (!mapping.analyst) { toast("Map the analyst column first", "The contest is grouped by it", "err"); return; }
+  try {
+    const res = await api(`/api/workspaces/${state.ws.id}/collections/mapping`, { method: "PUT", body: { mapping } });
+    $("#coll-preview", el).innerHTML = contestPreviewHtml(res.preview);
+    toast("Saved", "Contest rebuilt from your rules");
+    await loadReport(state.period, { quiet: true });
+  } catch (e) { toast("Could not save", e.message, "err"); }
+}
+
+
 /* ------------------------------------------------------------------ bank reconciliation */
 const REC_CAT = { transposition: "bad", investigate: "bad", unrecorded: "warn", outstanding_payment: "", deposit_in_transit: "", bank_fee: "warn", interest: "warn" };
 
@@ -1363,6 +1541,11 @@ async function uploadFile(file, side = null) {
       (res.warnings || []).forEach((w) => toast("Import note", w));
       await loadWorkspaces(); await openWorkspace(state.ws.id, res.periods[0], res.has_recipe ? "overview" : "setup"); return;
     }
+    if (res.kind === "collections") {
+      toast(`Loaded ${periodLabel(res.periods[0])} · ${res.rows} rows`, "Snapshot added to the contest");
+      (res.warnings || []).forEach((w) => toast("Import note", w));
+      await loadWorkspaces(); await openWorkspace(state.ws.id, res.periods[0], "overview"); return;
+    }
     const cm = res.column_map || {};
     if (res.detected) toast(`Recognised a ${KIND_LABEL[res.kind].toLowerCase()} file`, res.kind === "ledger" ? "Building the month-end pack" : "Building aging, risk and forecast views");
     toast(`Loaded ${res.periods.length > 1 ? res.periods.length + " months" : periodLabel(res.periods[0])} · ${res.rows} rows`,
@@ -1377,10 +1560,10 @@ async function uploadFile(file, side = null) {
 
 async function loadDemo() {
   try {
-    toast("Loading demo company…", "Close pack, AR, AP, bank rec and an aging report");
-    const [ws] = await Promise.all(["ledger", "ar", "ap", "custom", "bank_rec"].map((k) => api("/api/demo?kind=" + k, { method: "POST" })));
+    toast("Loading demo company…", "Close pack, AR, AP, bank rec, an aging report and a collections contest");
+    const [ws] = await Promise.all(["ledger", "ar", "ap", "custom", "bank_rec", "collections"].map((k) => api("/api/demo?kind=" + k, { method: "POST" })));
     await loadWorkspaces();
-    toast("Demo loaded", "Five reports with a few month-end surprises to find");
+    toast("Demo loaded", "Six reports with a few month-end surprises to find");
     await openHome();
     return ws;
   } catch (e) { toast("Could not load demo", e.message, "err"); }

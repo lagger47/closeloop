@@ -646,3 +646,27 @@ h3.sec { font-size: 15px; margin: 4px 0 10px; }
 .chip.sel { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border: 1px solid var(--accent); color: var(--accent-ink); cursor: pointer; font-size: 12px; padding: 3px 8px; border-radius: 7px; }
 .chip.sel b { opacity: .6; font-weight: 600; }
 .chip.sel:hover b { opacity: 1; }
+
+/* ---------------------------------------------------------------- collections contest */
+.podium-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 4px 0 16px; }
+.podium { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 12px; text-align: center; position: relative; overflow: hidden; }
+.podium.p0 { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.podium .medal { font-size: 22px; line-height: 1; }
+.podium .pname { font-weight: 640; margin-top: 6px; }
+.podium .pamt { font-size: 22px; font-weight: 700; margin-top: 2px; letter-spacing: -.01em; }
+.rk-up { color: var(--pos); font-weight: 600; font-size: 12.5px; }
+.rk-down { color: var(--neg); font-weight: 600; font-size: 12.5px; }
+.rk-flat { color: var(--muted); }
+.coll-drop { margin-top: 6px; }
+.rule { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: var(--surface-2); }
+.rule-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rule-head .rule-label { font-weight: 600; min-width: 140px; flex: 1; }
+.rule-head select { max-width: 160px; }
+.rule-head [data-rdel] { margin-left: auto; }
+.rule-conds { margin: 10px 0 6px; display: flex; flex-direction: column; gap: 6px; }
+.cond { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cond select, .cond input { min-width: 0; }
+.cond [data-ccol] { flex: 1.2; min-width: 120px; }
+.cond [data-cop] { flex: 1; min-width: 110px; }
+.cond [data-cval] { flex: 1.4; min-width: 120px; }
+.cond [data-cdel] { padding: 3px 9px; }

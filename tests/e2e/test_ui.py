@@ -61,8 +61,8 @@ def page(base_url):
 
 def test_full_walkthrough(page, tmp_path):
     page.click("#btn-demo-hero")
-    page.wait_for_selector(".port-card >> nth=4")
-    assert page.locator(".port-card").count() == 5
+    page.wait_for_selector(".port-card >> nth=5")
+    assert page.locator(".port-card").count() == 6
 
     # receivables
     page.click('.port-card:has-text("Receivables")')
@@ -124,3 +124,16 @@ def test_full_walkthrough(page, tmp_path):
     assert "reflect this selection" in page.inner_text(".fb-active")
     page.click("#fb-clear")
     page.wait_for_selector(".fb-active", state="detached")
+
+    # collections contest: daily leaderboard + configurable classification rules
+    page.click("#nav-home")
+    page.click('.port-card:has-text("Collections contest")')
+    page.wait_for_selector(".podium")
+    assert page.locator(".podium").count() == 3
+    assert "collected" in page.inner_text(".headline")
+    page.click('[data-tab="wow"]')
+    page.wait_for_selector("#wow-chart svg")
+    page.click('[data-tab="setup"]')
+    page.wait_for_selector(".rule")
+    assert page.locator(".rule").count() >= 1
+    assert "excluded" in page.inner_text("#coll-preview")

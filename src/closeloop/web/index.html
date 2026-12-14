@@ -105,7 +105,7 @@
             <label class="btn" title="Upload new month (U)">
               <input type="file" id="file-upload" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls" hidden>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-              Upload month
+              <span id="upload-label">Upload month</span>
             </label>
             <div class="menu">
               <button class="btn btn-primary" id="btn-export" aria-haspopup="true" aria-expanded="false">Export ▾</button>
@@ -162,6 +162,7 @@
         <label><input type="radio" name="kind" value="ar"><span><b>Receivables</b><small>Invoices &amp; customers</small></span></label>
         <label><input type="radio" name="kind" value="ap"><span><b>Payables</b><small>Bills &amp; vendors</small></span></label>
         <label><input type="radio" name="kind" value="bank_rec"><span><b>Bank reconciliation</b><small>Bank statement vs GL cash</small></span></label>
+        <label><input type="radio" name="kind" value="collections"><span><b>Collections contest</b><small>Daily SAP open-AR · analyst leaderboard</small></span></label>
         <label><input type="radio" name="kind" value="custom"><span><b>Any Excel file</b><small>Aging, sales, KPIs… you describe it</small></span></label>
       </fieldset>
       <div class="modal-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary">Create</button></div>
