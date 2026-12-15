@@ -180,6 +180,39 @@ def test_leadership_pack_has_every_layout_section():
     assert lead["overall"]["pastdue_pct"] is not None
 
 
+def test_unassigned_bucket_never_ranks_first():
+    """A catch-all (unassigned/unmapped) bucket is often the biggest line, but ranking it #1 is
+    noise — it must sink to the bottom so the real, mapped names rank from the top."""
+    day = _snap([
+        ["300", "BigCo", "I1", "DR", "Current", "NA", "P1", 5000],   # customer 300 isn't mapped → (unassigned)
+        ["100", "Acme", "I2", "DR", "Current", "NA", "P1", 1000],    # Alice
+        ["200", "Globex", "I3", "DR", "Overdue", "EU", "P2", 900],   # Bob
+    ])
+    rep = ar.run([("2026-01-01", day)], _mapping(), _analyst_map(), dimension="credit_analyst")
+    rows = rep["rows"]
+    assert rows[0]["name"] != ar._BLANK            # unassigned is NOT first despite the largest AR
+    assert rows[-1]["name"] == ar._BLANK           # it sinks to the bottom
+    real = [r for r in rows if r["name"] != ar._BLANK]
+    assert [r["name"] for r in real] == ["Alice", "Bob"]  # real names ranked largest → smallest
+    assert real[0]["rank"] == 1
+
+
+def test_breakdowns_are_ranked_and_rank_shows_in_the_exports():
+    rows = [["100", "Acme", f"I{i}", "DR", "Current" if i % 2 else "Overdue", "NA", f"P{i % 3}", 1000 + i]
+            for i in range(12)]
+    d1 = _snap(rows)
+    d2 = _snap([["100", "Acme", f"I{i}", "DR", "Current", "NA", f"P{i % 3}", 500 + i] for i in range(12)])
+    lead = ar.leadership([("2026-01-01", d1), ("2026-01-02", d2)], _mapping(), _analyst_map())
+    plants = lead["plants"]
+    assert plants and plants[0]["rank"] == 1
+    reals = [p for p in plants if p["name"] != ar._BLANK]
+    assert all(reals[i]["open"] >= reals[i + 1]["open"] for i in range(len(reals) - 1))  # largest → smallest
+    html = ar.to_html(lead, "Halcyon")
+    assert '<th class="l">#</th>' in html           # the rank column is visible in the report
+    xlsx = ar.to_excel(lead, "Halcyon")
+    assert xlsx[:2] == b"PK"                          # a real .xlsx workbook (zip) is produced
+
+
 def test_report_survives_cross_day_amount_header_drift():
     """Daily ERP exports drift: a space in the header, or a renamed amount column on an older
     day, must not blank the whole dashboard. The latest day's total stays correct either way."""

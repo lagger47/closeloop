@@ -65,12 +65,12 @@ function numExact(v) {
 const pct = (v) => (v == null || isNaN(v)) ? "—" : (v * 100).toFixed(1) + "%";
 const num = (v) => (v == null || isNaN(v)) ? "—" : Math.round(v).toLocaleString();
 
-function toast(msg, kind = "") {
+function toast(msg, kind = "", ms = 3200) {
   const el = document.createElement("div");
   el.className = "toast" + (kind ? " " + kind : "");
   el.textContent = msg;
   $("#toasts").appendChild(el);
-  setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3200);
+  setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, ms);
 }
 
 /* ------------------------------------------------------------------ charts (hand-built SVG)
@@ -1095,7 +1095,8 @@ async function exportXlsx() {
     a.href = url; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    toast("Excel downloaded", "good");
+    // Blob downloads land silently in the browser's Downloads folder, so say exactly where it went.
+    toast(`Saved “${name}” to your Downloads folder (check your browser's downloads ↓ ).`, "good", 7000);
   } catch (e) { toast(e.message, "err"); }
 }
 

@@ -332,21 +332,22 @@ _CUR_FUT_RE = re.compile(r"current|future|not\s*(yet\s*)?due|not\s*overdue|withi
 _PASTDUE_RE = re.compile(r"over\s*due|overdue|past\s*due|past-due|arrear|delinquent|late|dpd|\bpdue\b", re.I)
 
 
-def _is_current_text(val: object) -> bool:
-    """A value that means 'current' or 'future' (i.e. NOT past due). Everything else is past due —
-    that is management's rule: past due is whatever is not current and not future."""
+def _is_pastdue_text(val: object) -> bool:
+    """Positively identify a past-due row. Current, future, not-yet-due, blank and any value we
+    cannot confidently read as overdue all return False, so they are EXCLUDED from past due —
+    management's rule is that current and future never carry a past-due amount."""
     s = _norm_name(val)
-    if s in ("", "nan", "none", "(blank)", "0"):
-        return True
-    if _PASTDUE_RE.search(s):
+    if s in ("", "nan", "none", "(blank)", "0", "0.0"):
         return False
     if _CUR_FUT_RE.search(s):
+        return False
+    if _PASTDUE_RE.search(s):
         return True
     br = bucket_range(str(val))
     if br and br[0] is not None:
-        return br[0] < 1
+        return br[0] >= 1
     try:
-        return float(s.replace(",", "")) <= 0
+        return float(s.replace(",", "")) > 0
     except ValueError:
         return False
 
@@ -375,11 +376,11 @@ def _auto_aging(df: pd.DataFrame) -> tuple[str, str] | None:
 
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
     aod = _as_of_date(as_of)
-    # An overdue flag or aging bucket: past due = anything not current and not future.
+    # An overdue flag or aging bucket: past due is positively identified; current and future are excluded.
     for role in ("overdue_flag", "aging_bucket"):
         col = _col(df, mapping, role)
         if col is not None:
-            return ~col.map(_is_current_text)
+            return col.map(_is_pastdue_text)
     days = _col(df, mapping, "days")
     if days is not None:
         return _num(days).fillna(0) > 0
@@ -392,7 +393,7 @@ def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str])
     if auto is not None:
         col, kind = auto
         if kind == "flag":
-            return ~df[col].map(_is_current_text)
+            return df[col].map(_is_pastdue_text)
         if kind == "days":
             return _num(df[col]).fillna(0) > 0
         if kind == "due" and aod:
@@ -536,6 +537,13 @@ def _apply_filters(frame: pd.DataFrame, filters: list[dict] | None) -> pd.DataFr
     return frame
 
 
+def _is_unassigned_name(name: object) -> bool:
+    """A catch-all bucket (no analyst/plant/group mapped) — ranked last, never first."""
+    s = _norm_name(name)
+    return s in ("", _norm_name(_BLANK), "unassigned", "(unassigned)", "unmapped", "(unmapped)",
+                 "(blank)", "blank", "none", "(none)", "nan", "null", "n/a", "na", "-", "—", "unknown", "other")
+
+
 def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.DataFrame,
               dimension: str, coll_types: set[str] | None, filters: list[dict] | None = None,
               top_n: int | None = None, baseline: dict | None = None, want_buckets: bool = False) -> list[dict]:
@@ -595,7 +603,9 @@ def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.Dat
         if want_buckets and bucket_by_dim is not None and name in bucket_by_dim.index.get_level_values(0):
             row["collected_by_bucket"] = {str(b): float(v) for b, v in bucket_by_dim[name].items() if v > 0.004}
         rows.append(row)
-    rows.sort(key=lambda r: -r["open"])
+    # Largest Total AR first for a clear ranking, but any catch-all (unassigned/unmapped) sinks to
+    # the bottom — "(unassigned)" at #1 is noise, not a ranking.
+    rows.sort(key=lambda r: (_is_unassigned_name(r["name"]), -r["open"]))
     for i, r in enumerate(rows):
         r["rank"] = i + 1
     return rows[:top_n] if top_n else rows
@@ -927,6 +937,7 @@ _LEAD_METRICS = [
 
 # Column layouts match the management ReportLayout exactly.
 _COLS_CREDIT = [
+    ("rank", "#", "rank"),
     ("name", "Credit analyst", "text"), ("open", "Total AR", "money"), ("current", "Current", "money"),
     ("past_due", "Past due", "money"), ("pastdue_pct", "Past due %", "pct"),
     ("collected", "Collected", "money"), ("collected_pastdue", "Collected (past due)", "money"),
@@ -934,6 +945,7 @@ _COLS_CREDIT = [
     ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
 ]
 _COLS_DISPUTE = [
+    ("rank", "#", "rank"),
     ("name", "Dispute analyst", "text"), ("open", "Total AR", "money"), ("current", "Current", "money"),
     ("deductions", "Deductions open", "money"), ("deductions_resolved", "Deductions resolved", "money"),
     ("deductions_resolved_pct", "Deduction Resolved %", "pct"), ("credits", "Credit memos", "money"),
@@ -1062,11 +1074,11 @@ def _svg_hbars(rows: list[dict], cur: str, value: str = "open", second: str | No
     for i, r in enumerate(items):
         y = i * rowh + 3
         v = r.get(value) or 0
-        bw = barw * v / vmax
+        bw = max(0.0, barw * v / vmax)
         parts.append(f'<text x="{pl - 8}" y="{y + rowh * 0.6:.0f}" text-anchor="end" font-size="12" fill="{_C_INK}">{_esc(str(r.get("name", ""))[:24])}</text>')
         parts.append(f'<rect x="{pl}" y="{y}" width="{bw:.1f}" height="{rowh - 11}" rx="3" fill="{_C_AR}"/>')
         if second:
-            sw = barw * (r.get(second) or 0) / vmax
+            sw = max(0.0, barw * (r.get(second) or 0) / vmax)
             parts.append(f'<rect x="{pl}" y="{y}" width="{sw:.1f}" height="{rowh - 11}" rx="3" fill="{_C_PD}"/>')
         parts.append(f'<text x="{pl + bw + 6:.1f}" y="{y + rowh * 0.6:.0f}" font-size="11" fill="{_C_AXIS}">{_esc(money(v, cur))}</text>')
     parts.append("</svg>")
@@ -1080,6 +1092,8 @@ def _svg_hbars(rows: list[dict], cur: str, value: str = "open", second: str | No
 def _fmt_cell(v, kind: str, cur: str) -> str:
     if kind == "pct":
         return f"{v * 100:.1f}%" if isinstance(v, (int, float)) else "—"
+    if kind == "rank":
+        return f"{int(v)}" if isinstance(v, (int, float)) else ""
     if kind == "int":
         return f"{int(v):,}" if isinstance(v, (int, float)) else "—"
     if kind == "text":
@@ -1088,14 +1102,14 @@ def _fmt_cell(v, kind: str, cur: str) -> str:
 
 
 def _table(rows: list[dict], cols: list[tuple[str, str, str]], cur: str) -> str:
-    head = "".join(f'<th class="l">{_esc(lbl)}</th>' if kind == "text" else f"<th>{_esc(lbl)}</th>"
+    head = "".join(f'<th class="l">{_esc(lbl)}</th>' if kind in ("text", "rank") else f"<th>{_esc(lbl)}</th>"
                    for _k, lbl, kind in cols)
     body = []
     for r in rows:
         tds = []
         for k, _lbl, kind in cols:
             v = r.get("name") if (k in ("name", "date") and "name" in r) else r.get(k)
-            cls = ' class="l"' if kind == "text" else ""
+            cls = ' class="l rank"' if kind == "rank" else (' class="l"' if kind == "text" else "")
             tds.append(f"<td{cls}>{_fmt_cell(v, kind, cur)}</td>")
         body.append("<tr>" + "".join(tds) + "</tr>")
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
@@ -1138,6 +1152,7 @@ table{border-collapse:collapse;width:100%;margin-top:6px;font-variant-numeric:ta
 th,td{padding:6px 9px;border-bottom:1px solid #eceef2;text-align:right;white-space:nowrap;font-size:12.5px}
 th{background:#1f3a5f;color:#fff;font-weight:600}
 td.l,th.l{text-align:left}
+td.rank,th.rank{width:30px;color:#8a93a3;font-variant-numeric:tabular-nums}
 tbody tr:nth-child(even){background:#fafbfc}
 .legend{font-size:11.5px;color:#5b6b82;margin-top:6px}
 .sw{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:-1px;margin:0 4px 0 10px}
@@ -1169,8 +1184,9 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         if not rows:
             return ""
         chart = _svg_hbars(rows, cur, chart_val, second)
+        measure = next((lbl for k, lbl, _ki in cols if k == chart_val), "Total AR")
         return (f"<h2>{_esc(heading)}</h2>"
-                f'<div class="card"><h3>{_esc(heading)} — {_esc(cols[1][1])}</h3>{chart}</div>'
+                f'<div class="card"><h3>{_esc(measure)} — ranked high to low</h3>{chart}</div>'
                 f"{_table(rows, cols, cur)}")
 
     disp = section("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE,
@@ -1208,7 +1224,7 @@ def _xl_value(r: dict, key: str, kind: str):
         return "" if v is None else str(v)
     if kind == "pct":
         return round(v, 4) if isinstance(v, (int, float)) else None
-    if kind == "int":
+    if kind in ("int", "rank"):
         return int(v) if isinstance(v, (int, float)) else None
     return v if isinstance(v, (int, float)) else 0
 
@@ -1235,7 +1251,7 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
     wb = Workbook()
 
     def fmt_for(kind):
-        return {"pct": pct_fmt, "int": int_fmt, "text": None}.get(kind, money_fmt)
+        return {"pct": pct_fmt, "int": int_fmt, "rank": "0", "text": None}.get(kind, money_fmt)
 
     def write_table(ws, top_row, cols, rows):
         for i, (_k, lbl, _kind) in enumerate(cols, 1):
@@ -1246,23 +1262,26 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
                 cell = ws.cell(ri, ci, _xl_value(r, k, kind))
                 if fmt_for(kind):
                     cell.number_format = fmt_for(kind)
-        ws.column_dimensions["A"].width = 26
-        for ci in range(2, len(cols) + 1):
-            ws.column_dimensions[get_column_letter(ci)].width = 16
+        for ci, (_k, _lbl, kind) in enumerate(cols, 1):
+            ws.column_dimensions[get_column_letter(ci)].width = 5 if kind == "rank" else (26 if kind == "text" else 16)
         return top_row + len(rows)  # last data row
 
-    def ar_bar(ws, header_row, last_row, ncols, anchor_col):
+    def ar_bar(ws, header_row, last_row, cols):
         if last_row <= header_row:
             return
+        keys = [k for k, _l, _ki in cols]
+        kinds = [ki for _k, _l, ki in cols]
+        cat_col = (kinds.index("text") + 1) if "text" in kinds else 1
+        val_col = (keys.index("open") + 1) if "open" in keys else cat_col + 1
         chart = BarChart()
         chart.type = "bar"
-        chart.title = "Total AR"
+        chart.title = "Total AR (ranked)"
         chart.height = min(2.2 + 0.45 * (last_row - header_row), 18)
         chart.width = 11
-        chart.add_data(Reference(ws, min_col=2, min_row=header_row, max_row=last_row), titles_from_data=True)
-        chart.set_categories(Reference(ws, min_col=1, min_row=header_row + 1, max_row=last_row))
+        chart.add_data(Reference(ws, min_col=val_col, min_row=header_row, max_row=last_row), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=cat_col, min_row=header_row + 1, max_row=last_row))
         chart.legend = None
-        ws.add_chart(chart, f"{get_column_letter(ncols + 2)}{header_row}")
+        ws.add_chart(chart, f"{get_column_letter(len(cols) + 2)}{header_row}")
 
     def dim_sheet(name, rows, cols):
         if not rows:
@@ -1272,7 +1291,7 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         ws.cell(2, 1, f"As of {as_of} · figures in {cur}").font = sub_font
         last = write_table(ws, 4, cols, rows)
         ws.freeze_panes = ws.cell(5, 1)
-        ar_bar(ws, 4, last, len(cols), len(cols))
+        ar_bar(ws, 4, last, cols)
 
     # ---- Summary sheet: overall KPIs + daily trend + charts
     ws = wb.active
