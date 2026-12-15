@@ -293,13 +293,39 @@ async function loadReport() {
 }
 
 /* ------------------------------------------------------------------ sidebar */
+function wsInitials(name) {
+  const parts = String(name || "").trim().split(/[\s/&–-]+/).filter(Boolean);
+  if (!parts.length) return "AR";
+  return (parts[0][0] + (parts[1] ? parts[1][0] : (parts[0][1] || ""))).toUpperCase();
+}
+function wsHue(name) {  // stable hue per portfolio so avatars read as identity, not decoration
+  let h = 0; const s = String(name || "");
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+  return h;
+}
 function renderSidebar() {
   const list = $("#ws-list");
   list.innerHTML = state.workspaces.map((w) => {
     const active = state.ws && state.ws.id === w.id ? " active" : "";
     const sub = w.latest_period ? `${w.n_periods} day${w.n_periods === 1 ? "" : "s"} · to ${w.latest_period}` : "No data yet";
-    return `<a class="ws-item${active}" href="#/w/${w.id}"><b>${esc(w.name)}</b><small>${esc(sub)}</small></a>`;
-  }).join("") || `<p class="muted" style="padding:8px 12px;font-size:12.5px">No portfolios yet.</p>`;
+    return `<a class="ws-item${active}" href="#/w/${w.id}" title="${esc(w.name)}" data-name="${esc(String(w.name).toLowerCase())}">`
+      + `<span class="ws-ava" style="--h:${wsHue(w.name)}" aria-hidden="true">${esc(wsInitials(w.name))}</span>`
+      + `<span class="ws-text"><b>${esc(w.name)}</b><small>${esc(sub)}</small></span></a>`;
+  }).join("") || `<p class="ws-empty muted">No portfolios yet.</p>`;
+  filterSidebar();  // keep any active search applied across re-renders
+}
+function filterSidebar() {
+  const q = (($("#ws-search") || {}).value || "").trim().toLowerCase();
+  let shown = 0;
+  $$("#ws-list .ws-item").forEach((el) => {
+    const hit = !q || (el.dataset.name || "").includes(q);
+    el.hidden = !hit; if (hit) shown++;
+  });
+  let none = $("#ws-none");
+  if (q && !shown) {
+    if (!none) { none = document.createElement("p"); none.id = "ws-none"; none.className = "ws-empty muted"; $("#ws-list").appendChild(none); }
+    none.textContent = `No portfolio matches “${q}”.`; none.hidden = false;
+  } else if (none) { none.hidden = true; }
 }
 
 /* ------------------------------------------------------------------ views */
@@ -1135,6 +1161,26 @@ async function boot() {
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem("cl-theme", next);
   };
+
+  // Collapsible sidebar — full (248px) ⇄ rail (62px). Persisted, no-flash via the head script.
+  const setNav = (rail, persist = true) => {
+    document.documentElement.setAttribute("data-nav", rail ? "rail" : "full");
+    const b = $("#btn-collapse");
+    b.setAttribute("aria-expanded", String(!rail));
+    b.setAttribute("aria-label", rail ? "Expand sidebar" : "Collapse sidebar");
+    b.title = (rail ? "Expand sidebar ( \\ )" : "Collapse sidebar ( \\ )");
+    if (persist) localStorage.setItem("cl-nav", rail ? "rail" : "full");
+  };
+  setNav(document.documentElement.getAttribute("data-nav") === "rail", false);
+  $("#btn-collapse").onclick = () => setNav(document.documentElement.getAttribute("data-nav") !== "rail");
+
+  const search = $("#ws-search");
+  if (search) {
+    search.oninput = filterSidebar;
+    // In the rail there's no room to type — a click on the search area expands first.
+    search.addEventListener("focus", () => { if (document.documentElement.getAttribute("data-nav") === "rail") setNav(false); });
+  }
+
   const newws = () => $("#modal-new").showModal();
   $("#btn-new-ws").onclick = newws;
   $("#btn-new-hero").onclick = newws;
@@ -1187,6 +1233,7 @@ async function boot() {
   window.addEventListener("keydown", (e) => {
     if (e.target.matches("input,select,textarea,[contenteditable]")) return;
     if (e.key === "[") stepDay(-1); else if (e.key === "]") stepDay(1);
+    else if (e.key === "\\") $("#btn-collapse").click();
     else if (e.key.toLowerCase() === "u" && state.ws) $("#file-upload").click();
   });
   window.addEventListener("resize", () => { if (state.report) moveInk(); });

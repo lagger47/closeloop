@@ -11,26 +11,40 @@
     (function () {
       var t = localStorage.getItem("cl-theme");
       if (t) document.documentElement.setAttribute("data-theme", t);
+      // Apply the saved sidebar state before first paint so the rail never flashes open.
+      document.documentElement.setAttribute("data-nav", localStorage.getItem("cl-nav") === "rail" ? "rail" : "full");
     })();
   </script>
 </head>
 <body>
   <div class="app" id="app">
     <aside class="sidebar">
-      <a class="brand" href="#/home" id="brand-home" title="All portfolios">
-        <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M22 11a7 7 0 1 0 0 10" stroke="var(--surface)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="22" cy="11" r="2.2" fill="var(--accent)"/></svg>
-        <div>
-          <div class="brand-name">CloseLoop AR</div>
-          <div class="brand-tag">Receivables, every view</div>
-        </div>
-      </a>
+      <div class="side-top">
+        <a class="brand" href="#/home" id="brand-home" title="All portfolios">
+          <svg class="brand-mark" width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M22 11a7 7 0 1 0 0 10" stroke="var(--surface)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="22" cy="11" r="2.2" fill="var(--accent)"/></svg>
+          <div class="brand-text">
+            <div class="brand-name">CloseLoop AR</div>
+            <div class="brand-tag">Receivables, every view</div>
+          </div>
+        </a>
+        <button class="icon-btn side-collapse" id="btn-collapse" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse sidebar ( \ )">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 6l-6 6 6 6"/><path d="M18 6l-6 6 6 6"/></svg>
+        </button>
+      </div>
 
-      <a class="ws-item home-link" href="#/home" id="nav-home"><b>⌂ Overview</b><small>All portfolios at a glance</small></a>
+      <a class="ws-item home-link" href="#/home" id="nav-home" title="Overview — all portfolios">
+        <span class="ws-ava home-ava" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></span>
+        <span class="ws-text"><b>Overview</b><small>All portfolios at a glance</small></span>
+      </a>
       <div class="side-label">AR portfolios</div>
+      <div class="ws-search-wrap">
+        <svg class="ws-search-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <input id="ws-search" class="ws-search" type="search" placeholder="Search portfolios" aria-label="Search portfolios" autocomplete="off" spellcheck="false">
+      </div>
       <nav id="ws-list" class="ws-list" aria-label="Portfolios"></nav>
       <div class="side-actions">
-        <button class="btn btn-ghost btn-block" id="btn-new-ws"><span aria-hidden="true">＋</span> New portfolio</button>
-        <button class="btn btn-ghost btn-block" id="btn-demo"><span aria-hidden="true">✦</span> Load demo data</button>
+        <button class="btn btn-ghost btn-block" id="btn-new-ws" title="New portfolio"><span class="act-ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><span class="act-label">New portfolio</span></button>
+        <button class="btn btn-ghost btn-block" id="btn-demo" title="Load demo data"><span class="act-ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.1 5.2L19.5 9l-4 3.6L16.8 18 12 15.2 7.2 18l1.3-5.4-4-3.6 5.4-.8z"/></svg></span><span class="act-label">Load demo data</span></button>
       </div>
 
       <div class="side-foot">
