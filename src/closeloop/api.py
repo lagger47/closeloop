@@ -35,6 +35,26 @@ SEEN_MAX = 500                # bound the per-workspace "already ingested" signa
 
 def _sig(obj) -> str:
     return hashlib.md5(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()  # noqa: S324
+
+
+def downloads_dir() -> Path:
+    """The user's Downloads folder, so the local app can save an export where people expect it.
+
+    A packaged webview (and some locked-down corporate browsers) ignore ``<a download>`` links, so the
+    server — which runs on the same machine — writes the file itself and tells the UI where it went.
+    Falls back to the home folder, then the working directory, if Downloads can't be used.
+    """
+    env = os.environ.get("CLOSELOOP_DOWNLOADS")
+    candidates = [Path(env)] if env else []
+    candidates += [Path.home() / "Downloads", Path.home(), Path.cwd()]
+    for d in candidates:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            if os.access(d, os.W_OK):
+                return d
+        except OSError:
+            continue
+    return Path.cwd()
 DATE_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 DATE_IN_NAME_RX = re.compile(r"(\d{4}-\d{2}-\d{2})")
 FILTER_OPS = ("in", "not in", "==", "!=", ">", "<", ">=", "<=", "contains", "startswith")
@@ -637,6 +657,26 @@ def create_app(db_path: str | None = None) -> FastAPI:
         name = re.sub(r"[^A-Za-z0-9]+", "_", ws["name"]).strip("_") or "ar"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}_AR_leadership_{rep["as_of"]}.xlsx"'})
+
+    @app.post("/api/workspaces/{wid}/save.xlsx")
+    def save_xlsx(wid: str, as_of: str | None = None):
+        """Write the Excel report to the user's Downloads folder and return the path.
+
+        This is how the desktop window (and any browser that blocks attachment downloads) gets the
+        file: the local server saves it directly, and the UI shows exactly where it landed."""
+        ws, rep = leadership(wid, as_of)
+        company = ws["settings"].get("company_name") or ws["name"]
+        data = ar.to_excel(rep, company, ws["settings"].get("currency", "USD"))
+        name = re.sub(r"[^A-Za-z0-9]+", "_", ws["name"]).strip("_") or "ar"
+        filename = f'{name}_AR_leadership_{rep["as_of"]}.xlsx'
+        target = downloads_dir() / filename
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            raise HTTPException(500, f"Couldn't save the Excel file ({exc.strerror or exc}). "
+                                     "Check that the Downloads folder is writable.") from exc
+        store.set_meta("last_export_dir", str(target.parent))
+        return {"saved": True, "path": str(target), "folder": str(target.parent), "filename": filename}
 
     @app.get("/api/workspaces/{wid}/export.html", response_class=HTMLResponse)
     def export_html(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):

@@ -968,6 +968,13 @@ _COLS_TREND = [
 ]
 
 
+def _cols_named(label: str, base=None) -> list[tuple]:
+    """A copy of a column layout with the grouping (``name``) column relabelled, so the plant /
+    customer / customer-group tables don't all read 'Credit analyst' in the exports."""
+    base = base if base is not None else _COLS_CREDIT
+    return [(k, label if k == "name" else lbl, ki) for k, lbl, ki in base]
+
+
 def _derive(d: dict) -> dict:
     """Add the ratio columns the layout needs: PD%, % collected from past due, deduction-resolved %."""
     out = dict(d)
@@ -1336,9 +1343,10 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
 
     disp = section("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE,
                    "deductions", "deductions_resolved") if report.get("has_dispute") else ""
-    plant = section("By plant", report.get("plants", []), _COLS_CREDIT) if report.get("has_plant") else ""
-    cust = section("Top customers", report.get("customers", []), _COLS_CREDIT)
-    cg = section("By customer group", report.get("customer_groups", []), _COLS_CREDIT) if report.get("has_customer_group") else ""
+    plant = section("By plant", report.get("plants", []), _cols_named("Plant")) if report.get("has_plant") else ""
+    cust = section("Top customers", report.get("customers", []), _cols_named("Customer"))
+    cg = section("By customer group", report.get("customer_groups", []), _cols_named("Customer group")) \
+        if report.get("has_customer_group") else ""
 
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
@@ -1575,10 +1583,10 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
     if report.get("has_dispute"):
         dim_sheet("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE)
     if report.get("has_plant"):
-        dim_sheet("By plant", report.get("plants", []), _COLS_CREDIT)
+        dim_sheet("By plant", report.get("plants", []), _cols_named("Plant"))
     if report.get("has_customer_group"):
-        dim_sheet("By customer group", report.get("customer_groups", []), _COLS_CREDIT)
-    dim_sheet("Top customers", report.get("customers", []), _COLS_CREDIT)
+        dim_sheet("By customer group", report.get("customer_groups", []), _cols_named("Customer group"))
+    dim_sheet("Top customers", report.get("customers", []), _cols_named("Customer"))
 
     buf = io.BytesIO()
     wb.save(buf)

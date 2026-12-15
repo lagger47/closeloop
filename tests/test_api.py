@@ -203,6 +203,11 @@ def test_exports(demo_ws, client):
     # the leadership report carries every section of the management layout
     for section in ("Overall", "By credit analyst", "By dispute analyst", "Total AR", "% Collected from Past Due"):
         assert section in ht.text
+    # each breakdown table names its own dimension in the first column — not all "Credit analyst"
+    # (regression: plant/customer/customer-group tables reused the credit-analyst column layout).
+    for header in ('<th class="l">Credit analyst</th>', '<th class="l">Plant</th>',
+                   '<th class="l">Customer</th>', '<th class="l">Dispute analyst</th>'):
+        assert header in ht.text
     # a Save-as-PDF toolbar is present; print mode auto-opens the dialog
     assert 'class="pdfbar"' in ht.text and "Save as PDF" in ht.text
     assert "window.print()" in client.get(f"/api/workspaces/{wid}/export.html?print=1").text
@@ -226,6 +231,19 @@ def test_exports(demo_ws, client):
     h_last = client.get(f"/api/workspaces/{wid}/export.html?as_of={last}").text
     assert f"as of <b>{first}</b>" in h_first and f"as of <b>{last}</b>" in h_last
     assert h_first != h_last
+
+
+def test_save_xlsx_writes_the_file_to_disk(demo_ws, client, tmp_path, monkeypatch):
+    # The desktop window can't use <a download>, so the server saves the workbook itself and
+    # returns where it landed. Point "Downloads" at a temp folder for the test.
+    monkeypatch.setenv("CLOSELOOP_DOWNLOADS", str(tmp_path))
+    r = client.post(f"/api/workspaces/{demo_ws['id']}/save.xlsx")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["saved"] is True and body["filename"].endswith(".xlsx")
+    saved = tmp_path / body["filename"]
+    assert saved.exists() and saved.read_bytes()[:2] == b"PK"   # a real .xlsx (zip) on disk
+    assert body["folder"] == str(tmp_path)
 
 
 def test_report_has_buckets_and_baseline(demo_ws, client):

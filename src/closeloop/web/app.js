@@ -1296,13 +1296,19 @@ function exportUrl(kind) {
   p.set("_t", Date.now());
   return `/api/workspaces/${state.ws.id}/export.${kind}?${p}`;
 }
-function exportXlsx() {
-  // Native download straight from the server URL (Content-Disposition: attachment) — no fetch/blob,
-  // which some corporate security tools block. The browser's own download bar shows the file.
-  const a = document.createElement("a");
-  a.href = exportUrl("xlsx"); a.setAttribute("download", "");
-  document.body.appendChild(a); a.click(); a.remove();
-  toast("Downloading Excel — check your browser's downloads ( ↓ ).", "good", 6000);
+async function exportXlsx() {
+  // A packaged webview (and some locked-down corporate browsers) ignore <a download> links, so the
+  // file never appears. CloseLoop runs locally, so the server writes the workbook to the Downloads
+  // folder itself and tells us exactly where — reliable everywhere, no browser download bar needed.
+  const p = new URLSearchParams();
+  if (state.asOf) p.set("as_of", state.asOf);
+  toast("Saving Excel…", "", 2000);
+  try {
+    const r = await sendJSON(`/api/workspaces/${state.ws.id}/save.xlsx?${p}`, "POST", {});
+    toast(`Saved to ${r.folder} — ${r.filename}`, "good", 9000);
+  } catch (err) {
+    toast("Couldn't save the Excel file: " + err.message, "bad", 8000);
+  }
 }
 
 /* ------------------------------------------------------------------ router */
@@ -1418,10 +1424,10 @@ async function boot() {
   const expBtn = $("#btn-export"), menu = $("#export-menu");
   expBtn.onclick = () => { menu.hidden = !menu.hidden; };
   document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) menu.hidden = true; });
-  // Set the href on the ANCHOR itself (currentTarget), always fresh for the day on screen — never on
-  // e.target (which is the <small> when clicked there, leaving a stale href = the first day exported).
-  // These are plain native downloads/opens (no fetch/blob), which locked-down corporate browsers allow.
-  $("#exp-xlsx").onclick = (e) => { e.currentTarget.href = exportUrl("xlsx"); menu.hidden = true; toast("Downloading Excel — check your browser's downloads ( ↓ ).", "good", 6000); };
+  // Excel is saved server-side to Downloads (webviews ignore <a download>); PDF/HTML are plain opens,
+  // so set their href on the ANCHOR itself (currentTarget), always fresh for the day on screen — never
+  // on e.target (the <small> when clicked there, which would leave a stale first-day href).
+  $("#exp-xlsx").onclick = (e) => { e.preventDefault(); menu.hidden = true; exportXlsx(); };
   $("#exp-pdf").onclick = (e) => { e.currentTarget.href = exportUrl("html") + "&print=1"; menu.hidden = true; };
   $("#exp-html").onclick = (e) => { e.currentTarget.href = exportUrl("html"); menu.hidden = true; };
 
