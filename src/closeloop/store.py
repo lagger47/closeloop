@@ -14,7 +14,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from .engine import DEFAULT_SETTINGS
+from .engine import DEFAULT_AUTO_IMPORT, DEFAULT_SETTINGS
 
 KINDS = ("ar",)
 
@@ -192,6 +192,24 @@ class Store:
             if not c.execute("DELETE FROM datasets WHERE workspace_id = ? AND period = ?", (wid, period)).rowcount:
                 raise NotFound(period)
             self._audit(c, wid, "snapshot.deleted", period)
+
+    # ------------------------------------------------------------- auto-import config
+    def get_auto_import(self, wid: str) -> dict:
+        ws = self.get_workspace(wid)
+        return {**DEFAULT_AUTO_IMPORT, **(ws["settings"].get("auto_import") or {})}
+
+    def update_auto_import(self, wid: str, changes: dict) -> dict:
+        """Deep-merge changes into the workspace's auto_import block (so a config edit from the UI
+        never wipes the watcher's runtime `seen`/`last_scan` state, and vice versa)."""
+        with self.tx() as c:
+            ws = self.get_workspace(wid)
+            ai = {**DEFAULT_AUTO_IMPORT, **(ws["settings"].get("auto_import") or {}), **changes}
+            settings = {**ws["settings"], "auto_import": ai}
+            c.execute("UPDATE workspaces SET settings = ? WHERE id = ?", (json.dumps(settings), wid))
+            if {"enabled", "path", "pattern"} & set(changes):
+                self._audit(c, wid, "auto_import.configured",
+                            f"enabled={ai['enabled']} path={ai['path']!r} pattern={ai['pattern']!r}")
+        return ai
 
     # ------------------------------------------------------------- analyst mapping
     def save_analyst_map(self, wid: str, data: dict, filename: str | None = None) -> None:

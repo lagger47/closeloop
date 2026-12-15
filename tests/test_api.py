@@ -269,3 +269,54 @@ def test_bad_file_is_rejected(client):
     res = client.post(f"/api/workspaces/{ws['id']}/upload",
                       files={"file": ("empty.csv", io.BytesIO(b"").read(), "text/csv")})
     assert res.status_code == 422
+
+
+def test_auto_import_scans_folder_and_dedups(demo_ws, client, tmp_path):
+    wid = demo_ws["id"]
+    folder = tmp_path / "synced"
+    folder.mkdir()
+    # a day not already in the demo (demo ends 2026-12-11)
+    df = generate_ar()[-1][1]
+    (folder / "Global_AR_Report_2026-12-13.csv").write_bytes(_csv(df))
+
+    # default config: off
+    cfg = client.get(f"/api/workspaces/{wid}/auto-import").json()
+    assert cfg["enabled"] is False and cfg["ingested"] == 0 and cfg["interval_secs"] >= 15
+
+    # configure + enable
+    cfg = client.put(f"/api/workspaces/{wid}/auto-import",
+                     json={"enabled": True, "path": str(folder)}).json()
+    assert cfg["enabled"] is True and cfg["path"] == str(folder)
+
+    # first scan imports the new day
+    out = client.post(f"/api/workspaces/{wid}/auto-import/scan").json()
+    assert out["result"]["ok"] is True
+    assert [i["period"] for i in out["result"]["imported"]] == ["2026-12-13"]
+    assert out["config"]["ingested"] == 1
+    assert "2026-12-13" in {p["period"] for p in client.get(f"/api/workspaces/{wid}/periods").json()}
+
+    # second scan is idempotent — nothing new
+    out2 = client.post(f"/api/workspaces/{wid}/auto-import/scan").json()
+    assert out2["result"]["imported"] == [] and out2["result"]["scanned"] == 1
+
+
+def test_auto_import_missing_path_is_reported_not_thrown(demo_ws, client, tmp_path):
+    wid = demo_ws["id"]
+    client.put(f"/api/workspaces/{wid}/auto-import",
+               json={"enabled": True, "path": str(tmp_path / "does-not-exist")})
+    out = client.post(f"/api/workspaces/{wid}/auto-import/scan").json()
+    assert out["result"]["ok"] is False and "not found" in out["result"]["error"].lower()
+
+
+def test_auto_import_config_survives_runtime_state(demo_ws, client, tmp_path):
+    # editing the path/enable from the UI must not wipe the watcher's ingested-file memory
+    wid = demo_ws["id"]
+    folder = tmp_path / "s2"
+    folder.mkdir()
+    (folder / "Global_AR_Report_2026-12-14.csv").write_bytes(_csv(generate_ar()[-1][1]))
+    client.put(f"/api/workspaces/{wid}/auto-import", json={"enabled": True, "path": str(folder)})
+    client.post(f"/api/workspaces/{wid}/auto-import/scan")
+    # toggle enable off then on — ingested count (seen set) is preserved
+    client.put(f"/api/workspaces/{wid}/auto-import", json={"enabled": False})
+    cfg = client.put(f"/api/workspaces/{wid}/auto-import", json={"enabled": True}).json()
+    assert cfg["ingested"] == 1

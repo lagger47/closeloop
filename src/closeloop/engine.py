@@ -5,6 +5,19 @@ from __future__ import annotations
 from calendar import month_name
 from datetime import date
 
+# Auto-import: watch a local folder (e.g. a OneDrive/SharePoint-synced path) and ingest new
+# daily AR files automatically. `seen`, `last_scan`, `last_result` are runtime state the watcher
+# maintains; the rest is user configuration. No network, no login — the file is already on the
+# machine via the sanctioned sync client, so it works offline and respects the laptop's controls.
+DEFAULT_AUTO_IMPORT: dict = {
+    "enabled": False,
+    "path": "",
+    "pattern": "*.csv;*.xlsx;*.xls",
+    "seen": {},            # {file_signature: period} — what has already been ingested
+    "last_scan": None,     # ISO timestamp of the most recent scan
+    "last_result": None,   # summary of that scan (imported / errors / counts)
+}
+
 # Workspace-level settings the AR views honour.
 DEFAULT_SETTINGS: dict = {
     "company_name": "",
@@ -12,6 +25,7 @@ DEFAULT_SETTINGS: dict = {
     # Collection-target baseline: each analyst's daily target is `pct` of their portfolio
     # (`basis`: total AR "open" or "past_due"), overridable per analyst by name.
     "baseline": {"basis": "open", "pct": 0.10, "overrides": {}},
+    "auto_import": dict(DEFAULT_AUTO_IMPORT),
 }
 
 

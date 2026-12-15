@@ -1047,12 +1047,36 @@ async function saveSetup() {
 async function panelUploads() {
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading…</p>`;
-  const ps = await getJSON(`/api/workspaces/${state.ws.id}/periods`);
+  const [ps, ai] = await Promise.all([
+    getJSON(`/api/workspaces/${state.ws.id}/periods`),
+    getJSON(`/api/workspaces/${state.ws.id}/auto-import`),
+  ]);
   const rows = ps.slice().reverse().map((p) => `<tr>
     <td class="l">${esc(p.label)}</td><td class="l">${esc(p.filename || "")}</td><td>${num(p.row_count)}</td>
     <td class="l">${p.warnings && p.warnings.length ? `<span class="chip warn">${esc(p.warnings[0])}</span>` : "<span class='muted'>ok</span>"}</td>
     <td><button class="icon-btn" data-del="${esc(p.period)}" title="Delete this day">🗑</button></td></tr>`).join("");
+  const mins = Math.round((ai.interval_secs || 120) / 60 * 10) / 10;
+  const every = ai.interval_secs >= 90 ? `${mins} min` : `${ai.interval_secs}s`;
   panel.innerHTML = `
+    <div class="card auto-card">
+      <div class="card-head"><div>
+        <h3>Auto-import from a synced folder <span class="chip ${ai.enabled ? "live" : "off"}" id="ai-badge">${ai.enabled ? "● Watching" : "Off"}</span></h3>
+        <p class="sub">Point CloseLoop at the folder your daily <b>Global AR report</b> lands in — a OneDrive- or SharePoint-synced folder on this PC works perfectly. It rescans every <b>${every}</b> and imports any new day on its own. No sign-in, nothing leaves this machine.</p>
+      </div></div>
+      <div class="auto-grid">
+        <label class="field col-wide"><span>Folder (or single file) path</span>
+          <input id="ai-path" placeholder="e.g. C:\\Users\\you\\Halcyon Cloud\\Shared Documents\\AR Reports" value="${esc(ai.path || "")}" spellcheck="false"></label>
+        <label class="field"><span>File-name pattern</span>
+          <input id="ai-pattern" placeholder="*.csv;*.xlsx" value="${esc(ai.pattern || "")}" spellcheck="false"></label>
+      </div>
+      <div class="auto-actions">
+        <label class="toggle"><input type="checkbox" id="ai-enabled"${ai.enabled ? " checked" : ""}><span>Watch this folder</span></label>
+        <button class="btn btn-sm" id="ai-save">Save</button>
+        <button class="btn btn-primary btn-sm" id="ai-scan">Scan now</button>
+        <span class="muted auto-hint">Put the date in each file name (<code>Global_AR_Report_2026-12-11.csv</code>) so days line up.</span>
+      </div>
+      <div id="ai-status" class="auto-status">${autoStatus(ai)}</div>
+    </div>
     <div class="card"><div class="card-head"><div><h3>Daily uploads</h3><p class="sub">Each day's global AR report. Collections and deduction-resolution come from the change between consecutive days.</p></div>
       <label class="btn btn-primary btn-sm"><input type="file" id="up-file" accept=".csv,.tsv,.txt,.xlsx,.xls" hidden>Upload a day</label></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th class="l">Date</th><th class="l">File</th><th>Rows</th><th class="l">Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
@@ -1062,6 +1086,66 @@ async function panelUploads() {
     await api(`/api/workspaces/${state.ws.id}/periods/${b.dataset.del}`, { method: "DELETE" });
     toast("Snapshot deleted"); await loadWorkspaces(); state.ws = await getJSON(`/api/workspaces/${state.ws.id}`); loadReport(); panelUploads();
   });
+  wireAutoImport(panel);
+}
+
+function autoStatus(ai) {
+  if (!ai.last_scan) {
+    return ai.enabled
+      ? `<span class="muted">Watching — waiting for the first scan. Press <b>Scan now</b> to import immediately.</span>`
+      : `<span class="muted">Not watching yet. Paste a path, tick <b>Watch this folder</b>, and Save.</span>`;
+  }
+  const r = ai.last_result || {};
+  const when = fmtWhen(ai.last_scan);
+  const imp = (r.imported || []);
+  const errs = (r.errors || []);
+  let head;
+  if (!r.ok) head = `<span class="chip warn">${esc(r.error || "Scan failed")}</span>`;
+  else if (imp.length) head = `<span class="chip live">Imported ${imp.length} new file${imp.length === 1 ? "" : "s"}</span>`;
+  else head = `<span class="chip ok">Up to date — no new files</span>`;
+  const list = imp.length
+    ? `<ul class="auto-list">${imp.map((i) => `<li>✓ <b>${esc(i.file)}</b> → ${esc(i.period)} · ${num(i.rows)} rows</li>`).join("")}</ul>` : "";
+  const elist = errs.length
+    ? `<ul class="auto-list err">${errs.map((e) => `<li>⚠ <b>${esc(e.file)}</b>: ${esc(e.error)}</li>`).join("")}</ul>` : "";
+  return `<div class="auto-status-line">${head}<span class="muted">${ai.ingested} file${ai.ingested === 1 ? "" : "s"} imported in total · last checked ${esc(when)}</span></div>${list}${elist}`;
+}
+
+function fmtWhen(iso) {
+  const d = new Date(iso); if (isNaN(d)) return iso;
+  const s = Math.round((Date.now() - d.getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return d.toLocaleString();
+}
+
+async function putAutoImport(body) {
+  return sendJSON(`/api/workspaces/${state.ws.id}/auto-import`, "PUT", body);
+}
+
+function wireAutoImport(panel) {
+  const path = $("#ai-path", panel), pattern = $("#ai-pattern", panel), enabled = $("#ai-enabled", panel);
+  const save = async (extra) => {
+    const ai = await putAutoImport({ path: path.value.trim(), pattern: pattern.value.trim() || "*.csv;*.xlsx;*.xls", enabled: enabled.checked, ...extra });
+    $("#ai-status", panel).innerHTML = autoStatus(ai);
+    $("#ai-badge", panel).className = `chip ${ai.enabled ? "live" : "off"}`;
+    $("#ai-badge", panel).textContent = ai.enabled ? "● Watching" : "Off";
+    return ai;
+  };
+  $("#ai-save", panel).onclick = async () => { await save(); toast("Auto-import settings saved", "good"); };
+  $("#ai-enabled", panel).onchange = async () => { await save(); toast(enabled.checked ? "Watching this folder" : "Auto-import paused", enabled.checked ? "good" : ""); };
+  $("#ai-scan", panel).onclick = async (e) => {
+    const btn = e.currentTarget; btn.disabled = true; btn.textContent = "Scanning…";
+    try {
+      if (path.value.trim()) await save({});   // persist the typed path before scanning
+      const out = await api(`/api/workspaces/${state.ws.id}/auto-import/scan`, { method: "POST" });
+      $("#ai-status", panel).innerHTML = autoStatus(out.config);
+      const n = (out.result.imported || []).length;
+      toast(out.result.ok ? (n ? `Imported ${n} new file${n === 1 ? "" : "s"}` : "Up to date — no new files") : out.result.error, out.result.ok ? "good" : "err", 5000);
+      if (n) { await loadWorkspaces(); state.ws = await getJSON(`/api/workspaces/${state.ws.id}`); loadReport(); }
+    } catch (err) { toast(err.message, "err"); }
+    finally { btn.disabled = false; btn.textContent = "Scan now"; }
+  };
 }
 
 /* ------------------------------------------------------------------ upload + export */

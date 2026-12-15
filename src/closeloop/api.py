@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import re
-from datetime import date
+import threading
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -27,6 +29,8 @@ WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
 PARSE_CACHE_MAX = 40          # raw parsed frames kept in memory (≈ one busy portfolio's history)
 PREP_CACHE_MAX = 8            # prepared engine states (tidy frames + day-on-day diffs) per process
+SCAN_INTERVAL = max(15, int(os.environ.get("CLOSELOOP_SCAN_SECS", "120")))   # auto-import poll period
+SEEN_MAX = 500                # bound the per-workspace "already ingested" signature set
 
 
 def _sig(obj) -> str:
@@ -62,10 +66,30 @@ class AnalystMapIn(BaseModel):
     rows: list[AnalystRow]
 
 
+class AutoImportIn(BaseModel):
+    enabled: bool | None = None
+    path: str | None = None
+    pattern: str | None = None
+
+
 def create_app(db_path: str | None = None) -> FastAPI:
     db_path = db_path or os.environ.get("CLOSELOOP_DB", "closeloop.db")
     store = Store(db_path)
-    app = FastAPI(title="CloseLoop AR", version=__version__,
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # A daemon thread polls every workspace's watched path and ingests new files. It runs inside
+        # the server process (the app is already open on the user's machine), touches only the paths
+        # the user configured, and stops with the app. Disable with CLOSELOOP_NO_WATCHER=1.
+        stop = threading.Event()
+        app.state.watcher_stop = stop
+        if not os.environ.get("CLOSELOOP_NO_WATCHER"):
+            threading.Thread(target=_watch_loop, args=(stop,), daemon=True,
+                             name="closeloop-autoimport").start()
+        yield
+        stop.set()
+
+    app = FastAPI(title="CloseLoop AR", version=__version__, lifespan=lifespan,
                   description="Daily global AR report in, management views out: AR by analyst, region, "
                               "plant, customer and more, with collections and deductions tracking.")
     app.state.store = store
@@ -327,31 +351,38 @@ def create_app(db_path: str | None = None) -> FastAPI:
             out.append(card)
         return {"company": COMPANY, "workspaces": out}
 
-    # -------------------------------------------------------------- upload
-    @app.post("/api/workspaces/{wid}/upload")
-    async def upload(wid: str, file: UploadFile = File(...), period: str | None = Form(None)):
-        ws_or_404(wid)
-        content = await file.read()
+    # -------------------------------------------------------------- upload / ingest
+    def ingest_bytes(wid: str, content: bytes, fname: str, period: str | None = None) -> dict:
+        """Parse one daily global-AR-report file and file it under its snapshot date. Shared by the
+        manual upload endpoint and the auto-import watcher so both behave identically. Raises
+        IngestError / ValueError on bad input."""
         if len(content) > MAX_UPLOAD:
-            raise HTTPException(413, "File is larger than 25 MB.")
-        fname = file.filename or "upload.csv"
-        try:
-            df, info = builder.read_any(content, fname)
-        except IngestError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise ValueError("File is larger than 25 MB.")
+        df, info = builder.read_any(content, fname)          # may raise IngestError
         if df.empty:
-            raise HTTPException(422, "No data rows found in the file.")
+            raise ValueError("No data rows found in the file.")
         if period and not DATE_RX.match(period):
-            raise HTTPException(422, "period must look like YYYY-MM-DD")
+            raise ValueError("period must look like YYYY-MM-DD")
         as_of = period or detect_as_of(info, fname)
         warnings = [] if as_of else ["No snapshot date found in the file or filename; filed under today."]
         as_of = as_of or date.today().isoformat()
         store.save_snapshot(wid, as_of, fname, content, info, int(len(df)), warnings)
-        ws = store.get_workspace(wid)
-        if not ws.get("column_map"):
+        if not store.get_workspace(wid).get("column_map"):
             store.set_column_map(wid, ar.suggest_mapping(builder.profile(df), info))
+        return {"period": as_of, "rows": int(len(df)), "warnings": warnings}
+
+    @app.post("/api/workspaces/{wid}/upload")
+    async def upload(wid: str, file: UploadFile = File(...), period: str | None = Form(None)):
+        ws_or_404(wid)
+        content = await file.read()
+        try:
+            res = ingest_bytes(wid, content, file.filename or "upload.csv", period)
+        except IngestError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(413 if "25 MB" in str(exc) else 422, str(exc)) from exc
         ws = store.get_workspace(wid)
-        return {"period": as_of, "rows": int(len(df)), "warnings": warnings,
+        return {"period": res["period"], "rows": res["rows"], "warnings": res["warnings"],
                 "mapping": ws["column_map"], "roles": ar.ROLES, "workspace": ws,
                 "preview": preview_mapping(wid, ws["column_map"])}
 
@@ -368,6 +399,82 @@ def create_app(db_path: str | None = None) -> FastAPI:
         except NotFound:
             raise HTTPException(404, "Snapshot not found") from None
         return Response(status_code=204)
+
+    # -------------------------------------------------------------- auto-import (folder watch)
+    def public_ai(ai: dict) -> dict:
+        """The auto-import config as the UI sees it — the `seen` signature set replaced by a count."""
+        return {"enabled": bool(ai.get("enabled")), "path": ai.get("path") or "",
+                "pattern": ai.get("pattern") or "", "ingested": len(ai.get("seen") or {}),
+                "last_scan": ai.get("last_scan"), "last_result": ai.get("last_result"),
+                "interval_secs": SCAN_INTERVAL}
+
+    def scan_workspace(wid: str) -> dict:
+        """Look at the watched path and ingest any file not seen before. Read-only on disk;
+        dedups by (name, mtime, size); each file replaces its own snapshot date, so re-running is
+        safe. Never raises — a bad file or path is reported in the result, not thrown."""
+        ai = store.get_auto_import(wid)
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if not ai.get("enabled") or not (ai.get("path") or "").strip():
+            return {"ok": False, "error": "Auto-import is off or no path is set.", "scanned": 0,
+                    "imported": [], "errors": [], "at": at}
+        base = Path(ai["path"].strip()).expanduser()
+        pats = [p.strip() for p in (ai.get("pattern") or "*.csv").split(";") if p.strip()] or ["*.csv"]
+        files: list[Path] = []
+        if base.is_dir():
+            for pat in pats:
+                files += [f for f in base.glob(pat) if f.is_file()]
+        elif base.is_file():
+            files = [base]
+        else:
+            res = {"ok": False, "error": f"Path not found: {base}", "scanned": 0,
+                   "imported": [], "errors": [], "at": at}
+            store.update_auto_import(wid, {"last_scan": at, "last_result": res})
+            return res
+        seen = dict(ai.get("seen") or {})
+        imported: list[dict] = []
+        errors: list[dict] = []
+        for f in sorted(set(files)):
+            try:
+                st = f.stat()
+                sig = f"{f.name}:{int(st.st_mtime)}:{st.st_size}"
+                if sig in seen:
+                    continue
+                out = ingest_bytes(wid, f.read_bytes(), f.name)
+                seen[sig] = out["period"]
+                imported.append({"file": f.name, "period": out["period"], "rows": out["rows"]})
+            except (IngestError, ValueError, OSError) as exc:
+                errors.append({"file": f.name, "error": str(exc)})
+            except Exception as exc:  # never let one odd file kill the watcher
+                logger.exception("auto-import failed on %s", f)
+                errors.append({"file": f.name, "error": f"{type(exc).__name__}: {exc}"})
+        if len(seen) > SEEN_MAX:                      # keep the newest signatures only
+            for old in list(seen)[: len(seen) - SEEN_MAX]:
+                seen.pop(old, None)
+        res = {"ok": True, "scanned": len(set(files)), "imported": imported, "errors": errors, "at": at}
+        store.update_auto_import(wid, {"seen": seen, "last_scan": at, "last_result": res})
+        return res
+
+    @app.get("/api/workspaces/{wid}/auto-import")
+    def get_auto_import(wid: str):
+        ws_or_404(wid)
+        return public_ai(store.get_auto_import(wid))
+
+    @app.put("/api/workspaces/{wid}/auto-import")
+    def put_auto_import(wid: str, body: AutoImportIn):
+        ws_or_404(wid)
+        changes = {k: v for k, v in body.model_dump().items() if v is not None}
+        if "path" in changes:
+            changes["path"] = changes["path"].strip()
+            if changes["path"] != (store.get_auto_import(wid).get("path") or ""):
+                changes["seen"] = {}                  # a new path gets a clean, full scan
+        ai = store.update_auto_import(wid, changes)
+        return public_ai(ai)
+
+    @app.post("/api/workspaces/{wid}/auto-import/scan")
+    def scan_now(wid: str):
+        ws_or_404(wid)
+        result = scan_workspace(wid)
+        return {"result": result, "config": public_ai(store.get_auto_import(wid))}
 
     # -------------------------------------------------------------- column mapping + rules
     @app.get("/api/workspaces/{wid}/mapping")
@@ -525,4 +632,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return FileResponse(WEB_DIR / "index.html")
 
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    # The poll loop used by the lifespan handler above (defined here so it closes over `store`
+    # and `scan_workspace`; it is only ever called once the app has started).
+    def _watch_loop(stop: threading.Event) -> None:
+        while not stop.wait(SCAN_INTERVAL):
+            try:
+                for ws in store.list_workspaces():
+                    ai = store.get_auto_import(ws["id"])
+                    if ai.get("enabled") and (ai.get("path") or "").strip():
+                        scan_workspace(ws["id"])
+            except Exception:
+                logger.exception("auto-import watcher cycle failed")
+
     return app

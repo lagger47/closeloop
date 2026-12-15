@@ -1,7 +1,11 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
-from closeloop.api import create_app
+os.environ["CLOSELOOP_NO_WATCHER"] = "1"   # no background polling thread during tests
+
+from closeloop.api import create_app  # noqa: E402
 
 
 @pytest.fixture
