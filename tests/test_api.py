@@ -186,6 +186,20 @@ def test_exports(demo_ws, client):
     # the leadership report carries every section of the management layout
     for section in ("Overall", "By credit analyst", "By dispute analyst", "Total AR", "% Collected from Past Due"):
         assert section in ht.text
+    # a Save-as-PDF toolbar is present; print mode auto-opens the dialog
+    assert 'class="pdfbar"' in ht.text and "Save as PDF" in ht.text
+    assert "window.print()" in client.get(f"/api/workspaces/{wid}/export.html?print=1").text
+
+    # the export honours the as_of day — an earlier day differs from the latest, and the
+    # filename and report heading name that day (fixes "export always gives the latest day").
+    days = client.get(f"/api/workspaces/{wid}/report").json()["periods"]
+    first, last = days[0], days[-1]
+    xl_first = client.get(f"/api/workspaces/{wid}/export.xlsx?as_of={first}")
+    assert first in xl_first.headers.get("content-disposition", "")
+    h_first = client.get(f"/api/workspaces/{wid}/export.html?as_of={first}").text
+    h_last = client.get(f"/api/workspaces/{wid}/export.html?as_of={last}").text
+    assert f"as of <b>{first}</b>" in h_first and f"as of <b>{last}</b>" in h_last
+    assert h_first != h_last
 
 
 def test_report_has_buckets_and_baseline(demo_ws, client):

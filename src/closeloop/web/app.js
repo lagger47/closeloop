@@ -1107,23 +1107,13 @@ function exportUrl(kind) {
   p.set("_t", Date.now());
   return `/api/workspaces/${state.ws.id}/export.${kind}?${p}`;
 }
-async function exportXlsx() {
-  try {
-    toast("Building Excel…");
-    const res = await fetch(exportUrl("xlsx"));
-    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.detail || "Export failed"); }
-    const blob = await res.blob();
-    const cd = res.headers.get("Content-Disposition") || "";
-    const m = cd.match(/filename="?([^"]+)"?/);
-    const name = (m && m[1]) || `AR_leadership_${state.asOf || "today"}.xlsx`;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-    // Blob downloads land silently in the browser's Downloads folder, so say exactly where it went.
-    toast(`Saved “${name}” to your Downloads folder (check your browser's downloads ↓ ).`, "good", 7000);
-  } catch (e) { toast(e.message, "err"); }
+function exportXlsx() {
+  // Native download straight from the server URL (Content-Disposition: attachment) — no fetch/blob,
+  // which some corporate security tools block. The browser's own download bar shows the file.
+  const a = document.createElement("a");
+  a.href = exportUrl("xlsx"); a.setAttribute("download", "");
+  document.body.appendChild(a); a.click(); a.remove();
+  toast("Downloading Excel — check your browser's downloads ( ↓ ).", "good", 6000);
 }
 
 /* ------------------------------------------------------------------ router */
@@ -1220,8 +1210,12 @@ async function boot() {
   const expBtn = $("#btn-export"), menu = $("#export-menu");
   expBtn.onclick = () => { menu.hidden = !menu.hidden; };
   document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) menu.hidden = true; });
-  $("#exp-xlsx").onclick = (e) => { e.preventDefault(); exportXlsx(); menu.hidden = true; };
-  $("#exp-html").onclick = (e) => { e.target.href = exportUrl("html"); };
+  // Set the href on the ANCHOR itself (currentTarget), always fresh for the day on screen — never on
+  // e.target (which is the <small> when clicked there, leaving a stale href = the first day exported).
+  // These are plain native downloads/opens (no fetch/blob), which locked-down corporate browsers allow.
+  $("#exp-xlsx").onclick = (e) => { e.currentTarget.href = exportUrl("xlsx"); menu.hidden = true; toast("Downloading Excel — check your browser's downloads ( ↓ ).", "good", 6000); };
+  $("#exp-pdf").onclick = (e) => { e.currentTarget.href = exportUrl("html") + "&print=1"; menu.hidden = true; };
+  $("#exp-html").onclick = (e) => { e.currentTarget.href = exportUrl("html"); menu.hidden = true; };
 
   // drag & drop
   let dragc = 0;

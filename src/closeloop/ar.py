@@ -1160,7 +1160,13 @@ tbody tr:nth-child(even){background:#fafbfc}
 .muted{color:#8a93a3;font-size:12.5px}
 .note{background:#fdf4dc;border:1px solid #9a6700;color:#6b4e00;border-radius:7px;padding:7px 11px;font-size:12px;margin:4px 0}
 .foot{margin-top:28px;color:#9aa3b2;font-size:11px;border-top:1px solid #eceef2;padding-top:10px}
-@media print{.wrap{max-width:none;padding:0 6mm}h2{page-break-after:avoid}.card,table{page-break-inside:avoid}@page{margin:12mm}}
+.pdfbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  background:#1f3a5f;color:#fff;padding:9px 18px;font-size:13px}
+.pdfbar button{font:inherit;font-weight:600;cursor:pointer;background:#fff;color:#1f3a5f;border:0;
+  border-radius:7px;padding:6px 14px}
+.pdfbar button:hover{background:#eef3fb}
+.pdfbar-hint{color:#ccd7e6;font-size:12px}
+@media print{.pdfbar{display:none}.wrap{max-width:none;padding:0 6mm}h2{page-break-after:avoid}.card,table{page-break-inside:avoid}@page{margin:12mm}}
 @media(max-width:760px){.kpis{grid-template-columns:repeat(3,1fr)}}
 """
 
@@ -1198,7 +1204,11 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
-        f"<title>{_esc(title)} — AR leadership report</title><style>{_EXPORT_CSS}</style></head><body><div class=wrap>"
+        f"<title>{_esc(title)} — AR leadership report</title><style>{_EXPORT_CSS}</style></head><body>"
+        '<div class="pdfbar"><span>Leadership report</span>'
+        '<button type="button" onclick="window.print()">⤓ Save as PDF</button>'
+        '<span class="pdfbar-hint">Choose “Save as PDF” (or “Microsoft Print to PDF”) in the print dialog.</span></div>'
+        "<div class=wrap>"
         f'<div class="rpt-head"><h1>{_esc(title)}</h1>'
         f'<div class="sub">AR leadership report · as of <b>{_esc(report.get("as_of", ""))}</b>'
         f' · {len(report.get("periods", []))} day(s) of history · generated {_esc(gen)}</div></div>'
@@ -1215,7 +1225,12 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         f'<div class="foot">CloseLoop AR · generated {_esc(gen)} · figures in {_esc(cur)}. '
         "Total AR is the full open-item amount column (net of credit memos and deductions); past due is "
         "whatever is not current or future; collected and deductions-cleared are the day-on-day drops.</div>"
-        "</div></body></html>")
+        "</div>"
+        # When opened as the PDF export (?print=1) bring up the browser's print dialog, where the user
+        # picks "Save as PDF". Done after load so the inline SVG charts are laid out first.
+        "<script>if(location.search.indexOf('print=1')>-1){window.addEventListener('load',function(){"
+        "setTimeout(function(){window.print();},400);});}</script>"
+        "</body></html>")
 
 
 def _xl_value(r: dict, key: str, kind: str):
