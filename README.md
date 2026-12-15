@@ -15,7 +15,7 @@ Switch the lens in one click across **credit analyst, dispute analyst, AR owner,
 
 ## The views
 
-- **Overview (management).** A scrollable dashboard: an **insight strip** that reads the day in plain English, a KPI row (Total AR, current, past due + %, collected, **baseline target + attainment**, deductions open/resolved, customers, analysts), trend charts (**AR & past due**, **collected vs baseline**, **daily collections by aging bucket**), and as-of splits (aging, today's collections by bucket, AR by region and business unit, top analysts, top customers).
+- **Overview (management).** A scrollable dashboard that opens with an **executive summary** — a plain-English read of the day (headline + tone-tagged bullets), a **key-ratio strip** (past due %, collections attainment, top-5 concentration, deductions cleared), an **AR-movement waterfall** (opening → collections → net new billing → closing, which reconciles to the cent) and a **"needs attention"** list (biggest past-due increases, off-target analysts). Then the KPI row (Total AR, current, past due + %, collected, **baseline target + attainment**, deductions open/resolved, customers, analysts), trend charts (**AR & past due**, **collected vs baseline**, **daily collections by aging bucket**), and as-of splits (aging, today's collections by bucket, AR by region and business unit, top analysts, top customers).
 - **Explore (a chart for every aspect).** One grid, one chart for *every* dimension in the book — credit/dispute analyst, AR owner, team, leader, region, country, plant, business unit, product group, customer group and customer — for whichever measure you pick (Total AR, past due, current, collected, deductions open/resolved, credit memos or baseline attainment). Pick a **compare day** and every chart flips to day-over-day **movement**: diverging bars show who grew and who paid down, green for the healthy direction. This is the comparison a static BI extract of the same daily snapshots *can't* give you — collected and resolved need the keyed day-on-day diff the engine computes. Numbers are shown in `$` compactly where big, but hover any bar for the exact figure to the cent.
 
   ![Explore](docs/img/ar-explore.png)
@@ -24,7 +24,20 @@ Switch the lens in one click across **credit analyst, dispute analyst, AR owner,
 - **Customers.** Top customers by AR and by past due, plus a full table with past-due %, collected and deductions.
 - **Mapping.** The customer → credit/dispute-analyst table, editable inline or replaceable by upload.
 - **Columns & rules.** Map each column to its role, and set the **row-classification rules** (first match wins, AND/OR conditions on any column) that decide what counts as an invoice, credit memo, deduction or payment — with a live preview. Only invoices count toward the AR book; credits and deductions are reported separately.
-- **Daily uploads.** Every day's file, with row counts and a delete.
+- **Daily uploads.** Every day's file, with row counts and a delete — plus **auto-import**: paste the path of the folder your daily AR report lands in (a OneDrive- or SharePoint-synced folder on the machine works perfectly) and CloseLoop rescans it on a timer and imports each new day on its own. No login, no Graph API, nothing leaves the machine — so it works offline and respects a locked-down laptop's controls. There's a **Scan now** button and a live last-sync status.
+
+## Why CloseLoop, not a BI dashboard?
+
+A BI dashboard (Power BI, Tableau, …) draws charts over data you've already modelled and published to a cloud workspace. CloseLoop is purpose-built for the one job — the daily global AR report — and ships the receivables logic in the box.
+
+| | CloseLoop AR | A typical BI dashboard |
+|---|---|---|
+| **Setup** | Download, unzip, run. No server, no licence, no account. | An IT project: gateway, published dataset, a paid licence per viewer. |
+| **Daily refresh** | Point it at your synced AR folder — each new day imports itself. | A scheduled refresh you build, host and keep alive. |
+| **Privacy** | Runs on your laptop; the data never leaves the machine. | Data is published to a cloud workspace / tenant to be useful. |
+| **Insight** | Writes the executive summary and flags what to chase today. | Draws charts — you read and interpret them yourself. |
+| **Collections math** | Collections & deductions-resolved derived from the day-on-day change — no payments feed. | Needs a cash-application feed wired in to model collections. |
+| **Leadership pack** | One click to a formatted Excel workbook and a print-to-PDF report. | Export is an add-on, often per page or per user. |
 
 ## Why it works this way
 

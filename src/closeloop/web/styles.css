@@ -521,6 +521,26 @@ dialog::backdrop { background: rgba(10, 10, 10, .32); backdrop-filter: blur(2px)
 .port-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-pop); }
 .port-card:active { transform: scale(.985); }
 .port-card h3 { margin: 8px 0 2px; font-size: 16px; }
+
+/* ---- "Why CloseLoop" positioning card ---- */
+.why { margin-top: 26px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
+.why > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 15px 20px; }
+.why > summary::-webkit-details-marker { display: none; }
+.why > summary::before { content: "▸"; color: var(--muted); margin-right: 2px; transition: transform 160ms var(--ease-out); }
+.why[open] > summary::before { transform: rotate(90deg); }
+.why-q { font-weight: 650; font-size: 15px; color: var(--ink); }
+.why-tags { font-size: 12.5px; color: var(--muted); }
+.why-body { padding: 4px 20px 20px; }
+.why-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.why-tbl thead th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.why-tbl tbody th { text-align: left; font-weight: 600; color: var(--ink-2); padding: 10px 12px; white-space: nowrap; vertical-align: top; width: 1%; }
+.why-tbl td { padding: 10px 12px; vertical-align: top; border-top: 1px solid var(--line); line-height: 1.45; }
+.why-tbl tbody th { border-top: 1px solid var(--line); }
+.why-us { color: var(--ink); }
+.why-them { color: var(--muted); }
+.why-tick { color: var(--good); font-weight: 800; margin-right: 7px; }
+.why-note { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+@media (max-width: 720px) { .why-tbl, .why-tbl tbody, .why-tbl tr, .why-tbl td, .why-tbl thead { display: block; } .why-tbl thead { display: none; } .why-tbl tbody th { padding-bottom: 2px; } }
 .port-card p { margin: 0; }
 .port-top { display: flex; justify-content: space-between; gap: 12px; }
 .port-head { font-size: 13.5px; color: var(--ink-2); }
