@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL, detail TEXT,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
@@ -227,6 +228,36 @@ class Store:
             return {}
         return {"data": json.loads(r["data"]), "filename": r["filename"], "rows": r["rows"],
                 "updated_at": r["updated_at"]}
+
+    # ------------------------------------------------------------- app-wide key/value
+    def set_meta(self, key: str, value: str) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)", (key, value))
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            r = self._conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+        return r["value"] if r else default
+
+    def pick_start_workspace(self) -> str | None:
+        """Which portfolio the app should open on at launch.
+
+        Prefers the last one the user looked at (recorded by the UI), as long as it still exists;
+        otherwise, if exactly one portfolio has uploaded data, opens that; otherwise None (home grid).
+        """
+        wss = self.list_workspaces()
+        if not wss:
+            return None
+        by_id = {w["id"]: w for w in wss}
+        last = self.get_meta("last_workspace")
+        if last and last in by_id:
+            return last
+        with_data = [w for w in wss if (w.get("n_periods") or 0) > 0]
+        if len(with_data) == 1:
+            return with_data[0]["id"]
+        if len(wss) == 1:
+            return wss[0]["id"]
+        return None
 
     # ------------------------------------------------------------- audit
     def _audit(self, c: sqlite3.Connection, wid: str, action: str, detail: str = "") -> None:

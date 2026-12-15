@@ -295,6 +295,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 "analyst_columns": ar.ANALYST_MAP_COLUMNS, "default_baseline": ar.DEFAULT_BASELINE,
                 "baseline_bases": [{"key": "open", "label": "Total AR"}, {"key": "past_due", "label": "Past due"}]}
 
+    @app.get("/api/start")
+    def start():
+        """Which portfolio the app should open on at launch (the last one viewed, or the only one
+        with data). The desktop launcher and the web boot path both use this so a reopen lands on
+        the dashboard rather than the portfolio grid."""
+        return {"workspace": store.pick_start_workspace()}
+
     # -------------------------------------------------------------- workspaces
     @app.get("/api/workspaces")
     def list_ws():
@@ -311,6 +318,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get("/api/workspaces/{wid}")
     def get_ws(wid: str):
         return ws_or_404(wid)
+
+    @app.post("/api/workspaces/{wid}/opened", status_code=204)
+    def mark_opened(wid: str):
+        """Record that the user is looking at this portfolio, so the next launch reopens it."""
+        ws_or_404(wid)
+        store.set_meta("last_workspace", wid)
+        return Response(status_code=204)
 
     @app.patch("/api/workspaces/{wid}")
     def patch_ws(wid: str, body: WorkspacePatch):

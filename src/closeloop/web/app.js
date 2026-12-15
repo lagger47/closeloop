@@ -1312,7 +1312,16 @@ async function route() {
   // dashboard you were last on — which reads as "it lost my data". Restore the last view instead.
   if (!location.hash) {
     const last = localStorage.getItem("cl-last-route");
-    if (last) history.replaceState(null, "", last);   // no hashchange — route() continues below
+    if (last) {
+      history.replaceState(null, "", last);           // no hashchange — route() continues below
+    } else {
+      // Fresh browser profile (e.g. a packaged webview that doesn't keep localStorage between launches):
+      // ask the server which portfolio to open so we still land on the dashboard, not the grid.
+      try {
+        const s = await getJSON("/api/start");
+        if (s && s.workspace) history.replaceState(null, "", "#/w/" + s.workspace);
+      } catch (_) { /* fall through to the home grid */ }
+    }
   }
   const hash = location.hash || "#/home";
   const m = hash.match(/^#\/w\/([a-z0-9]+)/i);
@@ -1324,7 +1333,8 @@ async function route() {
       state.asOf = null; state.filters = []; state.dimension = "credit_analyst"; state.tab = "overview"; state.topN = null;
       state.analyst = null; state.analystDim = "credit_analyst";
     }
-    localStorage.setItem("cl-last-route", "#/w/" + wid);   // remember where to reopen
+    localStorage.setItem("cl-last-route", "#/w/" + wid);   // remember where to reopen (browser)
+    fetch(`/api/workspaces/${wid}/opened`, { method: "POST" }).catch(() => {});  // and server-side (exe)
     renderSidebar();
     loadReport();
   } else {

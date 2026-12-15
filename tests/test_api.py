@@ -33,6 +33,23 @@ def test_workspace_crud(client):
     assert client.get(f"/api/workspaces/{wid}").status_code == 404
 
 
+def test_start_picks_the_portfolio_to_reopen_on(client):
+    # Nothing yet → open the portfolio grid.
+    assert client.get("/api/start").json()["workspace"] is None
+    a = client.post("/api/workspaces", json={"name": "Only one"}).json()["id"]
+    # A single portfolio is always the one to open, even before any data is uploaded.
+    assert client.get("/api/start").json()["workspace"] == a
+    b = client.post("/api/workspaces", json={"name": "Second"}).json()["id"]
+    # Two portfolios, neither viewed nor with data → ambiguous, so back to the grid.
+    assert client.get("/api/start").json()["workspace"] is None
+    # Viewing one records it as the one to reopen on.
+    assert client.post(f"/api/workspaces/{b}/opened").status_code == 204
+    assert client.get("/api/start").json()["workspace"] == b
+    # A deleted last-viewed portfolio never wins; here only `a` remains → it is chosen.
+    assert client.delete(f"/api/workspaces/{b}").status_code == 204
+    assert client.get("/api/start").json()["workspace"] == a
+
+
 def test_demo_seeds_snapshots_mapping_and_analysts(demo_ws, client):
     wid = demo_ws["id"]
     assert demo_ws["kind"] == "ar"
