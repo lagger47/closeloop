@@ -356,9 +356,35 @@ async function renderHome() {
   }).join("");
   host.innerHTML = `<header class="home-head"><div><p class="eyebrow">${esc(data.company)}</p>
       <h1>Receivables overview</h1></div></header>
-    <div class="port-grid">${cards}</div>`;
+    <div class="port-grid">${cards}</div>
+    ${whyCloseLoop()}`;
   $$(".port-card[data-go]", host).forEach((b) => b.onclick = () => { location.hash = "#/w/" + b.dataset.go; });
   showView("home");
+}
+
+/* Positioning: how CloseLoop differs from a classic BI dashboard. Honest, specific, collapsible. */
+const WHY_ROWS = [
+  ["Setup", "Download, unzip, run — no server, no license, no account.", "An IT project: gateway, published dataset, a paid licence per viewer."],
+  ["Daily refresh", "Point it at your OneDrive/SharePoint-synced AR folder — each new day imports itself.", "A scheduled refresh you build, host and keep alive."],
+  ["Privacy", "Runs on your laptop; the data never leaves the machine.", "Data is published to a cloud workspace / tenant to be useful."],
+  ["Insight", "Writes the executive summary and flags what to chase today.", "Draws charts — you read and interpret them yourself."],
+  ["Collections math", "Collections & deductions-resolved are derived from the day-on-day change — no payments feed needed.", "Needs a cash-application feed wired in to model collections."],
+  ["Leadership pack", "One click to a formatted Excel workbook and a print-to-PDF report.", "Export is an add-on, often per page or per user."],
+];
+function whyCloseLoop() {
+  const rows = WHY_ROWS.map(([k, a, b]) => `<tr>
+    <th scope="row">${esc(k)}</th>
+    <td class="why-us"><span class="why-tick">✓</span>${esc(a)}</td>
+    <td class="why-them">${esc(b)}</td></tr>`).join("");
+  return `<details class="why">
+    <summary><span class="why-q">Why CloseLoop, not a BI dashboard?</span>
+      <span class="why-tags">Offline · self-updating · reads the book for you</span></summary>
+    <div class="why-body"><table class="why-tbl">
+      <thead><tr><th></th><th>CloseLoop AR</th><th>A typical BI dashboard</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <p class="why-note">CloseLoop is purpose-built for one job — the daily global AR report — so it ships the receivables
+      logic (past due, collections, deductions, concentration, targets) in the box instead of asking you to build it.</p>
+    </div></details>`;
 }
 
 /* ------------------------------------------------------------------ report shell */
@@ -1281,19 +1307,28 @@ function exportXlsx() {
 
 /* ------------------------------------------------------------------ router */
 async function route() {
+  // The launcher opens the app at the root with no hash (run.bat / run.sh / desktop all open
+  // http://127.0.0.1:PORT/). Without this, every reopen lands on the portfolio grid instead of the
+  // dashboard you were last on — which reads as "it lost my data". Restore the last view instead.
+  if (!location.hash) {
+    const last = localStorage.getItem("cl-last-route");
+    if (last) history.replaceState(null, "", last);   // no hashchange — route() continues below
+  }
   const hash = location.hash || "#/home";
   const m = hash.match(/^#\/w\/([a-z0-9]+)/i);
   if (m) {
     const wid = m[1];
     if (!state.ws || state.ws.id !== wid) {
       try { state.ws = await getJSON(`/api/workspaces/${wid}`); }
-      catch (_) { location.hash = "#/home"; return; }
+      catch (_) { localStorage.removeItem("cl-last-route"); location.hash = "#/home"; return; }
       state.asOf = null; state.filters = []; state.dimension = "credit_analyst"; state.tab = "overview"; state.topN = null;
       state.analyst = null; state.analystDim = "credit_analyst";
     }
+    localStorage.setItem("cl-last-route", "#/w/" + wid);   // remember where to reopen
     renderSidebar();
     loadReport();
   } else {
+    localStorage.setItem("cl-last-route", "#/home");
     renderHome();
   }
 }

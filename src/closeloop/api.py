@@ -218,6 +218,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
         ws = ws_or_404(wid)
         snaps, info = snapshots(wid)
         if not snaps:
+            # No usable snapshots. Distinguish "nothing uploaded yet" from "days are stored but their
+            # saved files could not be re-read" — the latter would otherwise look like lost data (the
+            # sidebar still counts the days) and must say what to do about it.
+            if store.list_periods(wid):
+                raise HTTPException(422, "The saved files for the uploaded days couldn't be read back "
+                                         "with the current settings. Re-upload the latest day under "
+                                         "Daily uploads, or check the amount/date columns in Columns & rules.")
             raise HTTPException(409, "Upload a daily global AR report to get started.")
         by_date = dict(snaps)
         periods = sorted(by_date)
