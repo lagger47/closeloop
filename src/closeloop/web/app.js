@@ -863,7 +863,7 @@ function renderExplore() {
       // a plain ranking is one hue; red only for genuine risk measures, green for collections
       const color = (mk === "collected" || mk === "deductions_resolved") ? C_COLLECT
         : (mk === "past_due" || mk === "deductions") ? C_PASTDUE : C_AR;
-      chart = meta.pct ? pctBars(rows, mk) : hbars(rows, { value: mk, fmt, color, top: 10 });
+      chart = meta.pct ? pctBars(rows, mk) : hbars(rows, { value: mk, fmt, color, top: 10, drill: (row) => dimDrill(row, b.key) });
     }
     const totalTxt = meta.pct ? pct(b.total.attainment) : money(b.total[mk] || 0, { compact: true });
     return `<div class="ex-card"><div class="ex-card-head">
@@ -1030,8 +1030,8 @@ async function panelAnalysts() {
     <div class="podium-row">${podium}</div>
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>Collected vs baseline target</h3></div>
-        ${hbars(rows, { value: "collected", max: Math.max(1, ...rows.map((r) => Math.max(r.collected, r.target))), color: C_COLLECT, top: 12 })}</div>
-      <div class="card"><div class="card-head"><h3>Collectible AR (portfolio size)</h3></div>${hbars(rows, { value: "open", top: 12 })}</div>
+        ${hbars(rows, { value: "collected", max: Math.max(1, ...rows.map((r) => Math.max(r.collected, r.target))), color: C_COLLECT, top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>
+      <div class="card"><div class="card-head"><h3>Collectible AR (portfolio size)</h3></div>${hbars(rows, { value: "open", top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>
     </div>
     <div class="card"><div class="card-head"><div><h3>Leaderboard</h3><p class="sub">Ranked by attainment. Click anyone for their daily collections, aging and customers.</p></div></div>
       <div class="table-wrap"><table class="data-table rowlink"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
@@ -1087,12 +1087,12 @@ async function analystDetail(name) {
 
     <div class="card"><div class="card-head"><h3>Daily collections by aging bucket</h3>
       <span class="muted">which bucket the cash came from, each day</span></div>
-      ${stackedDaily(d.daily, d.buckets)}</div>
+      ${stackedDaily(d.daily, d.buckets, { drill: (p, i) => dayDrill(p, i, d.daily) })}</div>
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>Collected vs baseline by day</h3></div>
-        ${lineChart(d.daily, [{ key: "collected", label: "Collected", color: C_COLLECT }, { key: "target", label: "Target", color: C_TARGET, dash: true }])}</div>
+        ${lineChart(d.daily, [{ key: "collected", label: "Collected", color: C_COLLECT }, { key: "target", label: "Target", color: C_TARGET, dash: true }], { drill: (p, i) => dayDrill(p, i, d.daily) })}</div>
       <div class="card"><div class="card-head"><h3>Open AR &amp; past due by day</h3></div>
-        ${lineChart(d.daily, [{ key: "open", label: "Open AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }])}</div>
+        ${lineChart(d.daily, [{ key: "open", label: "Open AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }], { drill: (p, i) => dayDrill(p, i, d.daily) })}</div>
     </div>
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>Current book by aging bucket</h3></div>${agingBar(d.aging)}</div>
