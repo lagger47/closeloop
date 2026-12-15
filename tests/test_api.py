@@ -189,6 +189,15 @@ def test_exports(demo_ws, client):
     # a Save-as-PDF toolbar is present; print mode auto-opens the dialog
     assert 'class="pdfbar"' in ht.text and "Save as PDF" in ht.text
     assert "window.print()" in client.get(f"/api/workspaces/{wid}/export.html?print=1").text
+    # the executive summary (narrative + AR-movement waterfall + attention) leads the report
+    for frag in ("Executive summary", "AR movement", "Needs attention"):
+        assert frag in ht.text
+    # the Excel workbook opens on a dedicated Executive summary sheet
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+    wb = load_workbook(BytesIO(xl.content))
+    assert wb.sheetnames[0] == "Executive summary"
 
     # the export honours the as_of day — an earlier day differs from the latest, and the
     # filename and report heading name that day (fixes "export always gives the latest day").

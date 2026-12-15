@@ -480,6 +480,83 @@ function overviewInsights(r) {
   return out;
 }
 
+/* ---- executive insights (server-computed: narrative + movement + ratios + risk) ---- */
+function insightsHeader(r) {
+  const ins = r.insights;
+  if (!ins || !ins.narrative) {
+    const li = overviewInsights(r).map((i) => `<li class="ins ${i.kind}">${esc(i.text)}</li>`).join("");
+    return li ? `<ul class="insights">${li}</ul>` : "";
+  }
+  const toneCls = (t) => (t === "good" || t === "bad" || t === "warn") ? t : "";
+  const b = ins.narrative.bullets.map((x) => `<li class="ins ${toneCls(x.tone)}">${esc(x.text)}</li>`).join("");
+  return `<div class="exec">
+    <div class="exec-head">${esc(ins.narrative.headline)}</div>
+    <ul class="insights">${b}</ul>
+    ${ratioStrip(ins.ratios)}</div>`;
+}
+
+function ratioStrip(ratios) {
+  if (!ratios) return "";
+  const tiles = [
+    ["Past due", ratios.pastdue_pct != null ? pct(ratios.pastdue_pct) : "—"],
+    ["Collections attainment", ratios.attainment != null ? pct(ratios.attainment) : "—"],
+    ["Top-5 concentration", ratios.top5_pct != null ? pct(ratios.top5_pct) : "—"],
+    ["Deductions cleared", ratios.resolved_pct != null ? pct(ratios.resolved_pct) : "—"],
+  ];
+  return `<div class="ratio-strip">${tiles.map(([l, v]) =>
+    `<div class="rt"><span class="rt-l">${esc(l)}</span><span class="rt-v">${esc(v)}</span></div>`).join("")}</div>`;
+}
+
+function waterfallSVG(mv) {
+  if (!mv || !mv.has_prior || mv.opening == null) return "";
+  const op = mv.opening, coll = mv.collected, nn = mv.net_new, cl = mv.closing;
+  const steps = [
+    { lbl: "Opening AR", base: 0, top: op, val: op, abs: true, color: C_AR },
+    { lbl: "Collections", base: op, top: op - coll, val: -coll, color: C_COLLECT },
+    { lbl: "Net new & adj.", base: op - coll, top: cl, val: nn, color: "#b5852a" },
+    { lbl: "Closing AR", base: 0, top: cl, val: cl, abs: true, color: "#36507a" },
+  ];
+  const w = 680, h = 236, pl = 8, pr = 8, pt = 26, pb = 42;
+  const marks = [0, ...steps.map((s) => s.base), ...steps.map((s) => s.top)];
+  const vmax = Math.max(...marks), vmin = Math.min(...marks), span = (vmax - vmin) || 1;
+  const pw = w - pl - pr, ph = h - pt - pb, n = steps.length, bw = pw / n * 0.56;
+  const cx = (i) => pl + pw * (i + 0.5) / n, yv = (v) => pt + ph * (1 - (v - vmin) / span);
+  let s = `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" class="wf" role="img" aria-label="AR movement waterfall">`;
+  s += `<line x1="${pl}" y1="${yv(0).toFixed(1)}" x2="${w - pr}" y2="${yv(0).toFixed(1)}" class="wf-base"/>`;
+  steps.forEach((st, i) => {
+    const x = cx(i) - bw / 2, y0 = yv(st.base), y1 = yv(st.top);
+    const ytop = Math.min(y0, y1), hgt = Math.max(Math.abs(y1 - y0), 2);
+    s += `<rect x="${x.toFixed(1)}" y="${ytop.toFixed(1)}" width="${bw.toFixed(1)}" height="${hgt.toFixed(1)}" rx="3" fill="${st.color}"/>`;
+    const txt = st.abs ? money(st.val, { compact: true }) : (st.val >= 0 ? "+" : "−") + money(Math.abs(st.val), { compact: true });
+    s += `<text x="${cx(i).toFixed(1)}" y="${(ytop - 7).toFixed(1)}" text-anchor="middle" class="wf-v">${esc(txt)}</text>`;
+    s += `<text x="${cx(i).toFixed(1)}" y="${(h - pb + 18).toFixed(1)}" text-anchor="middle" class="wf-c">${esc(st.lbl)}</text>`;
+    if (i < n - 1) s += `<line x1="${(cx(i) + bw / 2).toFixed(1)}" y1="${y1.toFixed(1)}" x2="${(cx(i + 1) - bw / 2).toFixed(1)}" y2="${y1.toFixed(1)}" class="wf-link"/>`;
+  });
+  return s + "</svg>";
+}
+
+function movementCard(r) {
+  const svg = waterfallSVG(r.insights && r.insights.movement);
+  if (!svg) return "";
+  const prior = r.comparatives && (r.comparatives.prior_label || r.comparatives.prior);
+  return `<div class="card"><div class="card-head"><h3>AR movement — opening to closing</h3>
+    ${prior ? `<span class="muted">vs ${esc(prior)}</span>` : ""}</div>${svg}</div>`;
+}
+
+function attentionCard(risk) {
+  if (!risk) return "";
+  const items = [];
+  (risk.rising_pastdue || []).slice(0, 5).forEach((m) =>
+    items.push(`<li><span class="al-up">▲ ${money(m.d_past, { compact: true })}</span> <b>${esc(m.name)}</b><span class="muted"> · past due now ${money(m.past_due, { compact: true })}</span></li>`));
+  (risk.off_target || []).slice(0, 3).forEach((m) =>
+    items.push(`<li><span class="al-off">◎ ${m.attainment != null ? pct(m.attainment) : "—"}</span> <b>${esc(m.name)}</b><span class="muted"> · below collections target</span></li>`));
+  (risk.flags || []).forEach((f) => items.push(`<li><span class="al-flag">●</span> ${esc(f.text)}</li>`));
+  const body = items.length
+    ? `<ul class="attn">${items.join("")}</ul>`
+    : `<p class="muted">Nothing flagged today — past due steady and analysts on target.</p>`;
+  return `<div class="card attn-card"><div class="card-head"><h3>Needs attention</h3><span class="muted">what to chase today</span></div>${body}</div>`;
+}
+
 /* reconciliation: tie Total AR back to the raw Amount column so the number is verifiable */
 function reconCard(rec) {
   if (!rec) return "";
@@ -503,11 +580,10 @@ function panelOverview() {
   const tp = r.trend.points, prev = tp.length > 1 ? tp[tp.length - 2] : null;
   const panel = $("#panel");
   const notes = (r.notes || []).map((n) => `<div class="chip warn">${esc(n)}</div>`).join("");
-  const ins = overviewInsights(r).map((i) => `<li class="ins ${i.kind}">${esc(i.text)}</li>`).join("");
   const cbb = (r.collected_by_bucket || []).map((b) => ({ label: b.label, amount: b.amount }));
   panel.innerHTML = `
     ${notes ? `<div class="chips">${notes}</div>` : ""}
-    ${ins ? `<ul class="insights">${ins}</ul>` : ""}
+    ${insightsHeader(r)}
     <div class="kpis">
       ${kpi("Total AR", money(t.open), `${delta(t.open, prev ? prev.open : null)}${r.comparatives.prior ? `<span class="delta-ctx">vs ${esc(r.comparatives.prior)}</span>` : ""}`)}
       ${kpi("Current", money(t.current))}
@@ -519,6 +595,9 @@ function panelOverview() {
       ${kpi("Analysts", num(t.groups), `<span class="delta-ctx">in this book</span>`)}
     </div>
     ${reconCard(r.reconciliation)}
+
+    ${(movementCard(r) || attentionCard(r.insights && r.insights.risk))
+      ? `<div class="grid-2">${movementCard(r)}${attentionCard(r.insights && r.insights.risk)}</div>` : ""}
 
     <div class="sect-label">Trend over the last ${tp.length} days</div>
     <div class="grid-2">

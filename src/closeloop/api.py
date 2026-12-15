@@ -233,7 +233,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
             prep = prepared(wid, snaps, mapping, amap)
             res = ar.run(snaps, mapping, amap, as_of=as_of,
                          dimension=dimension or "credit_analyst", filters=filters, top_n=top_n,
-                         baseline=ws["settings"].get("baseline"), prepared=prep)
+                         baseline=ws["settings"].get("baseline"), prepared=prep,
+                         currency=ws["settings"].get("currency", "USD"))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except Exception as exc:  # a stale mapping or odd export must never 500 the dashboard
@@ -597,7 +598,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         try:
             prep = prepared(wid, snaps, mapping, amap)
             rep = ar.leadership(snaps, mapping, amap, as_of=as_of,
-                                baseline=ws["settings"].get("baseline"), prepared=prep)
+                                baseline=ws["settings"].get("baseline"), prepared=prep,
+                                currency=ws["settings"].get("currency", "USD"))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except Exception as exc:

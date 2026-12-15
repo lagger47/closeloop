@@ -340,3 +340,28 @@ def test_analyst_map_parsing_handles_float_customer_numbers_and_dispute_fallback
     assert m["19000000"]["credit_analyst"] == "Alice"
     assert m["19000000"]["dispute_analyst"] == "Dana"
     assert m["19000001"]["dispute_analyst"] == "Bob"  # falls back to credit analyst
+
+
+def test_insights_block_is_present_and_the_waterfall_reconciles():
+    d1 = _snap([["100", "Acme", f"I{i}", "DR", "Overdue" if i % 3 == 0 else "Current", "NA", f"P{i % 3}", 2000 + i]
+                for i in range(15)])
+    d2 = _snap([["100", "Acme", f"I{i}", "DR", "Overdue" if i % 4 == 0 else "Current", "NA", f"P{i % 3}", 1500 + i]
+                for i in range(15)])
+    rep = ar.leadership([("2026-01-01", d1), ("2026-01-02", d2)], _mapping(), _analyst_map(), currency="USD")
+    ins = rep["insights"]
+    assert set(ins) >= {"narrative", "movement", "ratios", "risk"}
+    assert ins["narrative"]["headline"] and ins["narrative"]["bullets"]
+    mv = ins["movement"]
+    assert mv["has_prior"] is True
+    # opening − collections + net new & adjustments = closing (reconciles by construction)
+    assert abs((mv["opening"] - mv["collected"] + mv["net_new"]) - mv["closing"]) < 0.01
+    r = ins["ratios"]
+    assert 0 <= r["pastdue_pct"] <= 1 and r["n_customers"] >= 1
+    assert isinstance(ins["risk"]["rising_pastdue"], list)
+
+
+def test_insights_single_day_has_no_prior_movement():
+    day = _snap([["100", "Acme", "I1", "DR", "Overdue", "NA", "P1", 1000]])
+    rep = ar.leadership([("2026-01-01", day)], _mapping(), _analyst_map())
+    mv = rep["insights"]["movement"]
+    assert mv["has_prior"] is False and mv["opening"] is None and mv["closing"] is not None

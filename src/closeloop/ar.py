@@ -20,7 +20,9 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from . import insights as _insights
 from .builder import _dates, _key_text, _num, bucket_range, match_column
+from .engine import period_label
 from .narrative import money
 
 # ---------------------------------------------------------------- column roles (map the AR report)
@@ -767,7 +769,8 @@ def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_m
 
 def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
         as_of: str | None = None, dimension: str = "credit_analyst", filters: list[dict] | None = None,
-        top_n: int | None = None, baseline: dict | None = None, prepared: tuple | None = None) -> dict:
+        top_n: int | None = None, baseline: dict | None = None, prepared: tuple | None = None,
+        currency: str = "USD") -> dict:
     """Build the AR dashboard payload for one day, grouped by ``dimension``.
 
     ``prepared`` is the cached output of :func:`_prepare`; pass it to skip re-parsing every
@@ -795,9 +798,14 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
 
     today_f = _apply_filters(today, filters)
     customers = aggregate(today, detail, resolved, "customer", coll_types, filters, None, baseline)
+    prior = dates[idx - 1] if idx > 0 else None
+    ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
+                          team, by_day.get(prior) if prior else None, period_label(as_of), currency,
+                          customers_all=customers, filters=filters)
     return {
         "kind": "ar", "as_of": as_of, "dimension": dimension, "dimensions": DIMENSIONS,
         "dim_label": DIM_LABEL.get(dimension, dimension), "buckets": buckets, "baseline": baseline,
+        "insights": ins,
         "rows": rows, "team": team, "customers": customers[:50],
         "aging": _aging(today_f, mapping, coll_types), "trend": _trend(by_day, dates, as_of),
         "reconciliation": reconciliation(today_f, mapping),
@@ -971,9 +979,43 @@ def _derive(d: dict) -> dict:
     return out
 
 
+def _movers(parsed, detail_by_day, resolved_by_day, dim, as_of, prior, coll_types, baseline,
+            filters=None) -> list[dict]:
+    """Per-group current rows carrying day-on-day deltas (open / past due), for the risk panel."""
+    cur = {r["name"]: r for r in aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
+                                           dim, coll_types, filters, None, baseline)}
+    pri = {}
+    if prior:
+        pri = {r["name"]: r for r in aggregate(parsed[prior], detail_by_day[prior], resolved_by_day[prior],
+                                               dim, coll_types, filters, None, baseline)}
+    out = []
+    for name, r in cur.items():
+        p = pri.get(name)
+        out.append({
+            "name": name, "_unassigned": _is_unassigned_name(name),
+            "open": r["open"], "past_due": r["past_due"], "collected": r["collected"],
+            "target": r.get("target", 0.0), "attainment": r.get("attainment"),
+            "d_open": (r["open"] - p["open"]) if p else None,
+            "d_past": (r["past_due"] - p["past_due"]) if p else None,
+        })
+    return out
+
+
+def _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
+                    overall, overall_prior, label, currency, customers_all=None, filters=None) -> dict:
+    """Assemble the executive-insights payload (narrative + movement + ratios + risk)."""
+    movers = _movers(parsed, detail_by_day, resolved_by_day, "credit_analyst", as_of, prior,
+                     coll_types, baseline, filters)
+    if customers_all is None:
+        customers_all = aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
+                                  "customer", coll_types, filters, None, baseline)
+    custs = [{**c, "_unassigned": _is_unassigned_name(c["name"])} for c in customers_all]
+    return _insights.build(label, overall, overall_prior, movers, custs, currency)
+
+
 def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
                as_of: str | None = None, baseline: dict | None = None, top: int = 10,
-               prepared: tuple | None = None) -> dict:
+               prepared: tuple | None = None, currency: str = "USD") -> dict:
     """The leadership pack, in the management ReportLayout: an overall daily trend, plus credit-analyst,
     dispute-analyst, plant and top-customer breakdowns — each with the headline metrics. Total AR is the
     full amount column (net of credits/deductions), so it ties to SUM(amount) in Excel."""
@@ -998,20 +1040,25 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
 
     tot_by_day = {d: day_totals(d) for d in dates}
     prior = dates[idx - 1] if idx > 0 else None
+    overall = _derive(tot_by_day[as_of])
+    overall_prior = _derive(tot_by_day[prior]) if prior else None
+    customers_all = by("customer")
+    ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
+                          overall, overall_prior, period_label(as_of), currency, customers_all=customers_all)
     return {
         "as_of": as_of, "prior": prior, "periods": dates, "notes": notes, "buckets": buckets,
-        "overall": _derive(tot_by_day[as_of]),
-        "overall_prior": _derive(tot_by_day[prior]) if prior else None,
+        "overall": overall, "overall_prior": overall_prior,
         "credit_analysts": by("credit_analyst"),
         "dispute_analysts": by("dispute_analyst") if present("dispute_analyst") else [],
         "has_dispute": present("dispute_analyst"),
         "plants": by("plant", 15) if present("plant") else [],
         "has_plant": present("plant"),
-        "customers": by("customer", top),
+        "customers": customers_all[:top],
         "customer_groups": by("customer_group", top) if present("customer_group") else [],
         "has_customer_group": present("customer_group"),
         "trend": [{"date": d, **_derive(tot_by_day[d])} for d in dates],
         "aging": _aging(parsed[as_of], mapping, coll_types),
+        "insights": ins,
     }
 
 
@@ -1132,6 +1179,82 @@ def _kpi_cards(overall: dict, prior: dict | None, cur: str) -> str:
     return f'<div class="kpis">{"".join(cards)}</div>'
 
 
+def _svg_waterfall(mv: dict, cur: str, w: int = 780, h: int = 250) -> str:
+    """AR-movement waterfall: Opening − Collections ± Net new & adjustments = Closing."""
+    if not mv.get("has_prior") or mv.get("opening") is None:
+        return ""
+    op, coll, nn, cl = mv["opening"], mv["collected"], mv["net_new"], mv["closing"]
+    steps = [("Opening AR", op, 0.0, op, _C_AR, "abs"),
+             ("Collections", -coll, op, op - coll, _C_COLL, "flow"),
+             ("Net new & adj.", nn, op - coll, cl, _C_DED, "flow"),
+             ("Closing AR", cl, 0.0, cl, "#1f3a5f", "abs")]
+    marks = [0.0] + [s[2] for s in steps] + [s[3] for s in steps]
+    vmax, vmin = max(marks), min(marks)
+    span = (vmax - vmin) or 1.0
+    pl, pr, pt, pb = 10, 10, 26, 46
+    pw, ph = w - pl - pr, h - pt - pb
+    n = len(steps)
+    bw = pw / n * 0.56
+    cx = lambda i: pl + pw * (i + 0.5) / n          # noqa: E731
+    yv = lambda v: pt + ph * (1 - (v - vmin) / span)  # noqa: E731
+    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" preserveAspectRatio="xMidYMid meet" '
+           f'font-family="inherit" role="img" aria-label="AR movement waterfall">']
+    out.append(f'<line x1="{pl}" y1="{yv(0):.1f}" x2="{w - pr}" y2="{yv(0):.1f}" stroke="#e7eaf0"/>')
+    for i, (lbl, delta, base, top, color, kind) in enumerate(steps):
+        x = cx(i) - bw / 2
+        y0, y1 = yv(base), yv(top)
+        ytop, hgt = min(y0, y1), max(abs(y1 - y0), 2.0)
+        out.append(f'<rect x="{x:.1f}" y="{ytop:.1f}" width="{bw:.1f}" height="{hgt:.1f}" rx="3" fill="{color}"/>')
+        txt = (("+" if delta >= 0 else "−") + money(abs(delta), cur)) if kind == "flow" else money(top, cur)
+        out.append(f'<text x="{cx(i):.1f}" y="{ytop - 7:.1f}" text-anchor="middle" font-size="12" '
+                   f'font-weight="600" fill="#1a2433">{_esc(txt)}</text>')
+        out.append(f'<text x="{cx(i):.1f}" y="{h - pb + 18:.1f}" text-anchor="middle" font-size="11.5" '
+                   f'fill="#5b6b82">{_esc(lbl)}</text>')
+        if i < n - 1:
+            out.append(f'<line x1="{cx(i) + bw / 2:.1f}" y1="{y1:.1f}" x2="{cx(i + 1) - bw / 2:.1f}" '
+                       f'y2="{y1:.1f}" stroke="#b7c0cf" stroke-dasharray="3 3"/>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _insights_html(ins: dict, cur: str) -> str:
+    """Executive summary block: narrative bullets + waterfall + ratio tiles + attention list."""
+    if not ins:
+        return ""
+    narr, mv, ratio, rsk = ins["narrative"], ins["movement"], ins["ratios"], ins["risk"]
+    bullets = "".join(
+        f'<li class="ins {b["tone"]}"><span class="dot"></span>{_esc(b["text"])}</li>'
+        for b in narr["bullets"])
+    tiles = []
+    for lbl, val in (
+        ("Past due", f'{ratio["pastdue_pct"] * 100:.1f}%' if ratio.get("pastdue_pct") is not None else "—"),
+        ("Collections attainment", f'{ratio["attainment"] * 100:.0f}%' if ratio.get("attainment") is not None else "—"),
+        ("Top-5 concentration", f'{ratio["top5_pct"] * 100:.0f}%' if ratio.get("top5_pct") is not None else "—"),
+        ("Deductions cleared", f'{ratio["resolved_pct"] * 100:.0f}%' if ratio.get("resolved_pct") is not None else "—"),
+        ("Open accounts", f'{int(ratio["accounts"]):,}' if ratio.get("accounts") else "—"),
+        ("Customers", f'{int(ratio["customers"]):,}' if ratio.get("customers") else "—"),
+    ):
+        tiles.append(f'<div class="rtile"><div class="rt-l">{_esc(lbl)}</div><div class="rt-v">{_esc(val)}</div></div>')
+    att = []
+    for m in rsk.get("rising_pastdue", [])[:4]:
+        att.append(f'<li><span class="al-up">▲ {money(m["d_past"], cur)}</span> '
+                   f'<b>{_esc(m["name"])}</b> — past due now {money(m.get("past_due"), cur)}</li>')
+    for m in rsk.get("off_target", [])[:3]:
+        a = m.get("attainment")
+        att.append(f'<li><span class="al-off">◎ {f"{a * 100:.0f}%" if a is not None else "—"}</span> '
+                   f'<b>{_esc(m["name"])}</b> — below collections target</li>')
+    attention = (f'<div class="card att"><h3>Needs attention</h3><ul class="attlist">{"".join(att)}</ul></div>'
+                 if att else "")
+    wf = _svg_waterfall(mv, cur)
+    wf_card = (f'<div class="card"><h3>AR movement — opening to closing</h3>{wf}</div>' if wf else "")
+    return (
+        "<h2>Executive summary</h2>"
+        f'<div class="headline">{_esc(narr["headline"])}</div>'
+        f'<div class="ins-grid"><ul class="inslist">{bullets}</ul>'
+        f'<div class="rtiles">{"".join(tiles)}</div></div>'
+        f"{wf_card}{attention}")
+
+
 _EXPORT_CSS = """
 *{box-sizing:border-box}
 body{font:13.5px -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;margin:0;color:#1a2433;background:#fff}
@@ -1159,6 +1282,22 @@ tbody tr:nth-child(even){background:#fafbfc}
 .sw:first-child{margin-left:0}
 .muted{color:#8a93a3;font-size:12.5px}
 .note{background:#fdf4dc;border:1px solid #9a6700;color:#6b4e00;border-radius:7px;padding:7px 11px;font-size:12px;margin:4px 0}
+.headline{font-size:15px;font-weight:650;color:#17304f;margin:4px 0 12px;line-height:1.4}
+.ins-grid{display:grid;grid-template-columns:1.6fr 1fr;gap:16px;align-items:start;margin-bottom:6px}
+@media(max-width:760px){.ins-grid{grid-template-columns:1fr}}
+.inslist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+.ins{position:relative;padding-left:18px;font-size:13px;line-height:1.45;color:#2b3a52}
+.ins .dot{position:absolute;left:2px;top:6px;width:8px;height:8px;border-radius:99px;background:#8a93a3}
+.ins.good .dot{background:#1f9d57}.ins.bad .dot{background:#c0372c}.ins.warn .dot{background:#b5852a}
+.rtiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rtile{border:1px solid #e7eaf0;border-radius:9px;padding:9px 11px;background:#fbfcfe}
+.rt-l{font-size:10.5px;color:#7a8699;text-transform:uppercase;letter-spacing:.03em}
+.rt-v{font-size:17px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums}
+.att h3{color:#8a3a2f}
+.attlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;font-size:12.5px}
+.attlist li{display:flex;gap:8px;align-items:baseline}
+.al-up{color:#c0372c;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.al-off{color:#b5852a;font-weight:600;white-space:nowrap}
 .foot{margin-top:28px;color:#9aa3b2;font-size:11px;border-top:1px solid #eceef2;padding-top:10px}
 .pdfbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
   background:#1f3a5f;color:#fff;padding:9px 18px;font-size:13px}
@@ -1213,6 +1352,7 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         f'<div class="sub">AR leadership report · as of <b>{_esc(report.get("as_of", ""))}</b>'
         f' · {len(report.get("periods", []))} day(s) of history · generated {_esc(gen)}</div></div>'
         f"{notes}"
+        f"{_insights_html(report.get('insights'), cur)}"
         "<h2>Overall</h2>"
         f"{_kpi_cards(overall, prior, cur)}"
         f'<div class="card"><h3>Total AR &amp; past due by day</h3>{ar_pd}</div>'
@@ -1308,9 +1448,87 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         ws.freeze_panes = ws.cell(5, 1)
         ar_bar(ws, 4, last, cols)
 
+    # ---- Executive summary sheet (first): narrative + key ratios + AR movement + attention
+    ins = report.get("insights") or {}
+    if ins:
+        xs = wb.active
+        xs.title = "Executive summary"
+        bold12 = Font(bold=True, size=12)
+        xs.cell(1, 1, f"{company} — Executive summary").font = title_font
+        xs.cell(2, 1, f"As of {as_of} · figures in {cur}").font = sub_font
+        xs.cell(4, 1, ins["narrative"]["headline"]).font = Font(bold=True, size=11)
+        r = 6
+        xs.cell(r, 1, "Key figures").font = bold12
+        r += 1
+        ratio, mv = ins["ratios"], ins["movement"]
+        kf = [("Total AR", mv.get("closing"), money_fmt),
+              ("Day-on-day change", mv.get("d_open"), money_fmt),
+              ("Past due", mv.get("past_due"), money_fmt),
+              ("Past due %", ratio.get("pastdue_pct"), pct_fmt),
+              ("Collected", ratio.get("collected"), money_fmt),
+              ("Collections attainment", ratio.get("attainment"), pct_fmt),
+              ("Top-5 concentration", ratio.get("top5_pct"), pct_fmt),
+              ("Deductions cleared %", ratio.get("resolved_pct"), pct_fmt),
+              ("Open accounts", ratio.get("accounts"), int_fmt),
+              ("Customers", ratio.get("customers"), int_fmt)]
+        for lbl, val, f in kf:
+            xs.cell(r, 1, lbl)
+            c = xs.cell(r, 2, val if isinstance(val, (int, float)) else None)
+            c.number_format = f
+            r += 1
+        r += 1
+        xs.cell(r, 1, "What the numbers say").font = bold12
+        r += 1
+        for b in ins["narrative"]["bullets"]:
+            xs.cell(r, 1, "• " + b["text"])
+            r += 1
+        r += 1
+        # AR movement table + bar chart
+        mv_row = r
+        xs.cell(r, 1, "AR movement").font = bold12
+        r += 1
+        for i, lbl in enumerate(("Step", "Amount"), 1):
+            c = xs.cell(r, i, lbl)
+            c.fill, c.font = head_fill, head_font
+        r += 1
+        steps = [("Opening AR", mv.get("opening")), ("Collections (−)", -(mv.get("collected") or 0)),
+                 ("Net new & adjustments", mv.get("net_new")), ("Closing AR", mv.get("closing"))]
+        mv_data_top = r
+        for lbl, val in steps:
+            xs.cell(r, 1, lbl)
+            xs.cell(r, 2, val if isinstance(val, (int, float)) else None).number_format = money_fmt
+            r += 1
+        if mv.get("has_prior"):
+            mvchart = BarChart()
+            mvchart.title = "AR movement (opening → closing)"
+            mvchart.height, mvchart.width = 8, 13
+            mvchart.add_data(Reference(xs, min_col=2, min_row=mv_data_top - 1, max_row=r - 1), titles_from_data=True)
+            mvchart.set_categories(Reference(xs, min_col=1, min_row=mv_data_top, max_row=r - 1))
+            mvchart.legend = None
+            xs.add_chart(mvchart, f"D{mv_row}")
+        r += 1
+        att = (ins["risk"].get("rising_pastdue", []) or [])[:6]
+        if att:
+            xs.cell(r, 1, "Needs attention — biggest past-due increases").font = bold12
+            r += 1
+            for i, lbl in enumerate(("Credit analyst", "Past-due increase", "Past due now"), 1):
+                c = xs.cell(r, i, lbl)
+                c.fill, c.font = head_fill, head_font
+            r += 1
+            for m in att:
+                xs.cell(r, 1, m["name"])
+                xs.cell(r, 2, m.get("d_past")).number_format = money_fmt
+                xs.cell(r, 3, m.get("past_due")).number_format = money_fmt
+                r += 1
+        xs.column_dimensions["A"].width = 46
+        for c in "BC":
+            xs.column_dimensions[c].width = 18
+        ws = wb.create_sheet("Summary")
+    else:
+        ws = wb.active
+        ws.title = "Summary"
+
     # ---- Summary sheet: overall KPIs + daily trend + charts
-    ws = wb.active
-    ws.title = "Summary"
     ws.cell(1, 1, f"{company} — AR leadership summary").font = title_font
     ws.cell(2, 1, f"As of {as_of} · figures in {cur}").font = sub_font
     ws.cell(4, 1, "Overall").font = Font(bold=True, size=12)
