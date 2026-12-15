@@ -970,3 +970,45 @@ h3.sec { font-size: 15px; margin: 4px 0 10px; }
 .recon-total { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line-strong); font-weight: 680; }
 .recon-total span:first-child { grid-column: 1; }
 .recon-note { color: var(--muted); font-size: 12.5px; margin: 10px 0 0; line-height: 1.5; }
+
+/* ------------------------------------------------------------------ click-to-drill */
+/* a mark that explains the value behind it: pointer + a clear hover/focus affordance */
+.ck { cursor: pointer; }
+.hchart .hb.ck:hover { opacity: 1; filter: brightness(1.06); stroke: var(--ink); stroke-width: 1.5; }
+.hchart circle.ck.pt { transition: r 120ms var(--ease-out); }
+.hchart circle.ck.pt:hover { r: 5; }
+.hchart .ck-row:hover ~ .hb, .hchart .ck-col:hover { outline: none; }
+.hchart .ck-row, .hchart .ck-col { cursor: pointer; }
+.wf rect.ck:hover { filter: brightness(1.08); stroke: var(--ink); stroke-width: 1.2; }
+
+.drill-overlay {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  background: rgba(20, 20, 20, .44); padding: 20px; animation: drill-fade 120ms var(--ease-out);
+}
+/* when closed it must not keep covering (and swallowing clicks on) the page */
+.drill-overlay[hidden] { display: none; }
+@keyframes drill-fade { from { opacity: 0; } to { opacity: 1; } }
+.drill-panel {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r);
+  box-shadow: var(--shadow-pop); width: min(460px, 94vw); max-height: 86vh; overflow: auto;
+  padding: 20px 20px 16px; position: relative; animation: drill-rise 150ms var(--ease-out);
+}
+@keyframes drill-rise { from { transform: translateY(8px); opacity: .6; } to { transform: none; opacity: 1; } }
+.drill-x {
+  position: absolute; top: 12px; right: 12px; width: 30px; height: 30px; border-radius: var(--r-sm);
+  border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer; font-size: 14px;
+}
+.drill-x:hover { background: var(--surface-2); color: var(--ink); }
+.drill-title { margin: 0 34px 2px 0; font-size: 17px; }
+.drill-sub { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; }
+.drill-table { width: 100%; border-collapse: collapse; }
+.drill-table td { padding: 7px 2px; border-bottom: 1px solid var(--line); font-size: 13.5px; vertical-align: top; }
+.drill-table tr:last-child td { border-bottom: 0; }
+.drill-table .dk { color: var(--muted); }
+.drill-table .dv { text-align: right; font-variant-numeric: tabular-nums; font-weight: 560; white-space: nowrap; }
+.drill-split { margin-top: 14px; }
+.drill-split .dk { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+.drill-note { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 14px 0 0; }
+.drill-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+.drill-actions .btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.drill-actions .btn.primary:hover { filter: brightness(1.1); }

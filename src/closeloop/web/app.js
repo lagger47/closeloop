@@ -98,7 +98,7 @@ function orderBuckets(labels) {
 }
 const GRID = (g, y) => `<line x1="${g.padL}" y1="${y}" x2="${g.w - g.padR}" y2="${y}" stroke="var(--grid)"/>`;
 
-function hbars(rows, { value = "open", label = "name", fmt = money, max = null, color = C_AR, top = 12 } = {}) {
+function hbars(rows, { value = "open", label = "name", fmt = money, max = null, color = C_AR, top = 12, drill = null } = {}) {
   const data = rows.slice(0, top);
   if (!data.length) return `<p class="muted">No data.</p>`;
   const hi = max != null ? max : Math.max(1, ...data.map((r) => Math.abs(r[value] || 0)));
@@ -107,9 +107,12 @@ function hbars(rows, { value = "open", label = "name", fmt = money, max = null, 
   let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
   data.forEach((r, i) => {
     const y = i * rowH + 4, v = r[value] || 0, bw = Math.max(2, (Math.abs(v) / hi) * barW);
-    svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r[label]).slice(0, 24))}</text>`;
+    const dd = drill ? drillAttr(drill(r)) : "", ck = drill ? " ck" : "";
+    // a transparent full-row hit target makes the whole row clickable without stealing the bar's tooltip
+    if (drill) svg += `<rect class="ck-row" x="0" y="${y}" width="${w}" height="${rowH}" fill="transparent"${dd}/>`;
+    svg += `<text class="bl${ck}" x="0" y="${y + 19}"${dd}>${esc(String(r[label]).slice(0, 24))}</text>`;
     svg += `<rect x="${labelW}" y="${y + 7}" width="${barW}" height="14" rx="4" fill="var(--grid)"/>`;
-    svg += `<rect class="hb" x="${labelW}" y="${y + 7}" width="${bw}" height="14" rx="4" fill="${color}"><title>${esc(r[label])}: ${esc(fmt(v, { precise: true }))}</title></rect>`;
+    svg += `<rect class="hb${ck}" x="${labelW}" y="${y + 7}" width="${bw}" height="14" rx="4" fill="${color}"${dd}><title>${esc(r[label])}: ${esc(fmt(v, { precise: true }))}${drill ? " — click for detail" : ""}</title></rect>`;
     svg += `<text class="lbl" x="${labelW + barW + 8}" y="${y + 19}">${esc(fmt(v, { compact: true }))}</text>`;
   });
   return `<div class="hchart">${svg}</svg></div>`;
@@ -137,24 +140,31 @@ function divBars(rows, { value = "delta", label = "name", fmt = money, goodDown 
   return `<div class="hchart">${svg}</svg></div>`;
 }
 
-function lineChart(points, series, { h = 230 } = {}) {
+function lineChart(points, series, { h = 230, drill = null } = {}) {
   if (!points.length) return `<p class="muted">No history yet.</p>`;
   const g = { w: 760, padL: 56, padR: 16 }, padT = 14, padB = 28;
   const xs = points.map((_, i) => g.padL + (i / Math.max(1, points.length - 1)) * (g.w - g.padL - g.padR));
   const allVals = series.flatMap((s) => points.map((p) => p[s.key] || 0));
   const hi = Math.max(1, ...allVals), lo = Math.min(0, ...allVals);
   const y = (v) => padT + (1 - (v - lo) / (hi - lo || 1)) * (h - padT - padB);
+  const dayAttr = drill ? points.map((p, i) => drillAttr(drill(p, i))) : null;   // one index per day
   let svg = `<svg viewBox="0 0 ${g.w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
   for (let k = 0; k <= 3; k++) {
     const gy = padT + (k / 3) * (h - padT - padB), gv = hi - (k / 3) * (hi - lo);
     svg += GRID(g, gy) + `<text class="bl" x="0" y="${gy + 4}">${esc(money(gv, { compact: true }))}</text>`;
   }
+  // transparent column hit targets (behind the lines) so a click anywhere on a day opens that day,
+  // while the dots stay on top and keep their own hover tooltips.
+  if (drill) points.forEach((p, i) => {
+    const cw = (g.w - g.padL - g.padR) / Math.max(1, points.length);
+    svg += `<rect class="ck-col ck" x="${(xs[i] - cw / 2).toFixed(1)}" y="${padT}" width="${cw.toFixed(1)}" height="${(h - padT - padB).toFixed(1)}" fill="transparent"${dayAttr[i]}/>`;
+  });
   series.forEach((s, si) => {
     const c = s.color || SERIES[si % SERIES.length];
     const d = points.map((p, i) => `${i ? "L" : "M"}${xs[i].toFixed(1)},${y(p[s.key] || 0).toFixed(1)}`).join(" ");
     svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
     points.forEach((p, i) => {
-      svg += `<circle cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="${s.dash ? 2 : 3}" fill="${c}"><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key] || 0, { precise: true }))}</title></circle>`;
+      svg += `<circle class="${drill ? "ck " : ""}pt" cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="${s.dash ? 2 : 3}" fill="${c}"${dayAttr ? dayAttr[i] : ""}><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key] || 0, { precise: true }))}</title></circle>`;
     });
   });
   points.forEach((p, i) => {
@@ -166,7 +176,7 @@ function lineChart(points, series, { h = 230 } = {}) {
   return `<div class="hchart">${svg}</div><div class="chart-legend">${legend}</div>`;
 }
 
-function dailyBars(points, key, { color = C_COLLECT, fmt = money, h = 150 } = {}) {
+function dailyBars(points, key, { color = C_COLLECT, fmt = money, h = 150, drill = null } = {}) {
   if (!points.length) return "";
   const g = { w: 760, padL: 56, padR: 16 }, padT = 10, padB = 26;
   const hi = Math.max(1, ...points.map((p) => p[key] || 0));
@@ -179,7 +189,8 @@ function dailyBars(points, key, { color = C_COLLECT, fmt = money, h = 150 } = {}
   points.forEach((p, i) => {
     const x = g.padL + (i + 0.5) / points.length * (g.w - g.padL - g.padR);
     const bh = ((p[key] || 0) / hi) * (h - padT - padB);
-    svg += `<rect class="hb" x="${(x - bw / 2).toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, bh).toFixed(1)}" rx="2" fill="${color}"><title>${esc(p.date)}: ${esc(fmt(p[key] || 0, { precise: true }))}</title></rect>`;
+    const dd = drill ? drillAttr(drill(p, i)) : "", ck = drill ? " ck" : "";
+    svg += `<rect class="hb${ck}" x="${(x - bw / 2).toFixed(1)}" y="${(h - padB - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, bh).toFixed(1)}" rx="2" fill="${color}"${dd}><title>${esc(p.date)}: ${esc(fmt(p[key] || 0, { precise: true }))}</title></rect>`;
     if (i % Math.ceil(points.length / 7) === 0 || i === points.length - 1)
       svg += `<text class="bl" x="${x}" y="${h - 8}" text-anchor="middle">${esc((p.date || "").slice(5))}</text>`;
   });
@@ -187,13 +198,14 @@ function dailyBars(points, key, { color = C_COLLECT, fmt = money, h = 150 } = {}
 }
 
 /* daily collections stacked by aging bucket — the "what did they collect, from which bucket, by day" chart */
-function stackedDaily(points, buckets, { key = "by_bucket", fmt = money, h = 220 } = {}) {
+function stackedDaily(points, buckets, { key = "by_bucket", fmt = money, h = 220, drill = null } = {}) {
   if (!points.length) return `<p class="muted">No history yet.</p>`;
   const bks = orderBuckets(buckets && buckets.length ? buckets : BUCKET_ORDER);
   const g = { w: 760, padL: 56, padR: 16 }, padT = 14, padB = 28, plot = h - padT - padB;
   const totals = points.map((p) => bks.reduce((a, b) => a + ((p[key] || {})[b] || 0), 0));
   const hi = Math.max(1, ...totals);
   const n = points.length, bw = (g.w - g.padL - g.padR) / n * 0.6;
+  const dayAttr = drill ? points.map((p, i) => drillAttr(drill(p, i))) : null;   // one index per day
   let svg = `<svg viewBox="0 0 ${g.w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
   for (let k = 0; k <= 3; k++) {
     const gy = padT + (k / 3) * plot, gv = hi - (k / 3) * hi;
@@ -201,11 +213,12 @@ function stackedDaily(points, buckets, { key = "by_bucket", fmt = money, h = 220
   }
   points.forEach((p, i) => {
     const cx = g.padL + (i + 0.5) / n * (g.w - g.padL - g.padR), x = cx - bw / 2, bb = p[key] || {};
+    const dd = dayAttr ? dayAttr[i] : "", ck = drill ? " ck" : "";
     let accH = 0;
     bks.forEach((b) => {
       const v = bb[b] || 0; if (v <= 0) return;
       const segH = (v / hi) * plot, yTop = (h - padB) - accH - segH;
-      svg += `<rect class="hb" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${segH.toFixed(1)}" fill="${bucketColor(b)}" stroke="var(--surface)" stroke-width="0.75"><title>${esc(p.date)} · ${esc(b)}: ${esc(fmt(v, { precise: true }))}</title></rect>`;
+      svg += `<rect class="hb${ck}" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${segH.toFixed(1)}" fill="${bucketColor(b)}" stroke="var(--surface)" stroke-width="0.75"${dd}><title>${esc(p.date)} · ${esc(b)}: ${esc(fmt(v, { precise: true }))}</title></rect>`;
       accH += segH;
     });
     if (i % Math.ceil(n / 7) === 0 || i === n - 1)
@@ -261,6 +274,106 @@ function delta(cur, prev) {
   const cls = up ? "good" : "bad";
   return `<span class="delta ${cls}">${up ? "▲" : "▼"} ${money(Math.abs(d), { compact: true })}</span>`;
 }
+
+/* ------------------------------------------------------------------ click-to-drill
+   Any chart mark can carry a data-drill index into DRILL; clicking it opens a panel showing the
+   figures behind that bar / point / step — "how this number came to be". The registry is rebuilt
+   on every panel render (resetDrill), so indices always match what's on screen. */
+let DRILL = [];
+function resetDrill() { DRILL = []; }
+function drillAttr(desc) {            // stamp onto a mark; "" when there's nothing to drill into
+  return desc ? ` data-drill="${DRILL.push(desc) - 1}"` : "";
+}
+function _mcell(r, k, f) {
+  if (k === "pastdue_pct" || k === "attainment") return r[k] == null ? "—" : pct(r[k]);
+  return f ? f(r[k]) : (r[k] == null ? "—" : r[k]);
+}
+
+/* a dimension bar (analyst / customer / region / …): its full metric breakdown + focus-the-slice. */
+function dimDrill(r, dim) {
+  const canFocus = (state.report.filter_options || []).some((o) => o.key === dim);
+  return {
+    title: String(r.name),
+    sub: `${dimLabel(dim)} · as of ${state.report.period_label || state.report.as_of}`,
+    table: METRICS.map(([k, lbl, f]) => [lbl, _mcell(r, k, f)]),
+    note: "Total AR is this slice's open-item amount, net of credit memos and deductions. "
+        + "“Collected” and “Deductions resolved” are the day-on-day drops in its books.",
+    focus: canFocus ? { column: dim, value: String(r.name) } : null,
+  };
+}
+
+/* a day on a trend line or daily bar: that day's figures and how they moved from the day before. */
+function dayDrill(p, i, points) {
+  const prev = i > 0 ? points[i - 1] : null;
+  const defs = [["open", "Total AR", money], ["past_due", "Past due", money],
+    ["collected", "Collected", money], ["deductions_resolved", "Deductions resolved", money],
+    ["target", "Baseline target", money], ["attainment", "Attainment", pct]];
+  const table = defs.filter(([k]) => p[k] != null).map(([k, lbl, f]) => {
+    let cell = k === "attainment" ? pct(p[k]) : f(p[k]);
+    if (prev && prev[k] != null && (k === "open" || k === "past_due")) {
+      const d = p[k] - prev[k];
+      cell += `  (${d >= 0 ? "+" : "−"}${money(Math.abs(d), { compact: true })} vs prev)`;
+    }
+    return [lbl, cell];
+  });
+  const bb = p.by_bucket || {};
+  const split = orderBuckets(Object.keys(bb)).map((b) => ({ label: b, amount: bb[b] })).filter((x) => x.amount);
+  return {
+    title: p.date, sub: prev ? `vs previous day · ${prev.date}` : "first day of history",
+    table, split: split.length ? split : null, splitTitle: "Collected that day, by aging bucket",
+    note: prev ? "“Collected” is how far the invoice book fell from the previous snapshot; the past-due figure shows how the overdue balance moved."
+               : "This is the first snapshot, so there's no previous day to measure collections against yet.",
+    focus: null,
+  };
+}
+
+/* a waterfall step: the opening → closing identity behind the AR movement. */
+function moveDrill(mv) {
+  return {
+    title: "AR movement", sub: "opening → closing, reconciled",
+    table: [["Opening AR (prior day)", money(mv.opening)],
+      ["− Collections", "−" + money(mv.collected)],
+      ["+ Net new & adjustments", (mv.net_new >= 0 ? "+" : "−") + money(Math.abs(mv.net_new))],
+      ["= Closing AR (this day)", money(mv.closing)]],
+    note: "Closing = Opening − Collections + Net new & adjustments. “Net new” is the residual that makes the day reconcile: new invoices raised, less credits and write-offs.",
+    focus: null,
+  };
+}
+
+function openDrill(desc) {
+  if (!desc) return;
+  let host = $("#drill");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "drill"; host.className = "drill-overlay"; host.hidden = true;
+    document.body.appendChild(host);
+    host.addEventListener("click", (e) => { if (e.target === host) closeDrill(); });
+  }
+  const rows = (desc.table || []).map(([l, v]) =>
+    `<tr><td class="dk">${esc(l)}</td><td class="dv">${esc(String(v))}</td></tr>`).join("");
+  const split = desc.split && desc.split.length
+    ? `<div class="drill-split"><div class="dk">${esc(desc.splitTitle || "Breakdown")}</div>${splitBar(desc.split)}</div>` : "";
+  const focus = desc.focus
+    ? `<button class="btn primary" data-drill-focus>Focus the dashboard on “${esc(desc.focus.value)}”</button>` : "";
+  host.innerHTML = `<div class="drill-panel" role="dialog" aria-modal="true" aria-label="${esc(desc.title)}">
+      <button class="drill-x" data-drill-close aria-label="Close">✕</button>
+      <h3 class="drill-title">${esc(desc.title)}</h3>
+      ${desc.sub ? `<div class="drill-sub">${esc(desc.sub)}</div>` : ""}
+      <table class="drill-table"><tbody>${rows}</tbody></table>
+      ${split}
+      ${desc.note ? `<p class="drill-note">${esc(desc.note)}</p>` : ""}
+      <div class="drill-actions">${focus}<button class="btn" data-drill-close>Close</button></div>
+    </div>`;
+  host.hidden = false;
+  host.querySelectorAll("[data-drill-close]").forEach((b) => b.onclick = closeDrill);
+  const f = host.querySelector("[data-drill-focus]");
+  if (f) f.onclick = () => {
+    const { column, value } = desc.focus;
+    state.filters = state.filters.filter((x) => x.column !== column).concat([{ column, op: "in", value: [value] }]);
+    closeDrill(); state.tab = "breakdown"; loadReport();
+  };
+}
+function closeDrill() { const h = $("#drill"); if (h) h.hidden = true; }
 
 /* ------------------------------------------------------------------ data load */
 async function loadWorkspaces() {
@@ -480,6 +593,7 @@ function dimLabel(key) {
 
 /* ------------------------------------------------------------------ panels */
 function renderPanel() {
+  resetDrill();   // chart marks re-stamp their data-drill indices on each render
   const fn = { overview: panelOverview, explore: panelExplore, analysts: panelAnalysts, breakdown: panelBreakdown,
     customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
@@ -533,7 +647,7 @@ function ratioStrip(ratios) {
     `<div class="rt"><span class="rt-l">${esc(l)}</span><span class="rt-v">${esc(v)}</span></div>`).join("")}</div>`;
 }
 
-function waterfallSVG(mv) {
+function waterfallSVG(mv, { drill = null } = {}) {
   if (!mv || !mv.has_prior || mv.opening == null) return "";
   const op = mv.opening, coll = mv.collected, nn = mv.net_new, cl = mv.closing;
   const steps = [
@@ -552,7 +666,8 @@ function waterfallSVG(mv) {
   steps.forEach((st, i) => {
     const x = cx(i) - bw / 2, y0 = yv(st.base), y1 = yv(st.top);
     const ytop = Math.min(y0, y1), hgt = Math.max(Math.abs(y1 - y0), 2);
-    s += `<rect x="${x.toFixed(1)}" y="${ytop.toFixed(1)}" width="${bw.toFixed(1)}" height="${hgt.toFixed(1)}" rx="3" fill="${st.color}"/>`;
+    const dd = drill ? drillAttr(drill(st, i)) : "", ck = drill ? " ck" : "";
+    s += `<rect class="${ck.trim()}" x="${x.toFixed(1)}" y="${ytop.toFixed(1)}" width="${bw.toFixed(1)}" height="${hgt.toFixed(1)}" rx="3" fill="${st.color}"${dd}><title>${esc(st.lbl)}${drill ? " — click to see the reconciliation" : ""}</title></rect>`;
     const txt = st.abs ? money(st.val, { compact: true }) : (st.val >= 0 ? "+" : "−") + money(Math.abs(st.val), { compact: true });
     s += `<text x="${cx(i).toFixed(1)}" y="${(ytop - 7).toFixed(1)}" text-anchor="middle" class="wf-v">${esc(txt)}</text>`;
     s += `<text x="${cx(i).toFixed(1)}" y="${(h - pb + 18).toFixed(1)}" text-anchor="middle" class="wf-c">${esc(st.lbl)}</text>`;
@@ -562,7 +677,8 @@ function waterfallSVG(mv) {
 }
 
 function movementCard(r) {
-  const svg = waterfallSVG(r.insights && r.insights.movement);
+  const mv = r.insights && r.insights.movement;
+  const svg = waterfallSVG(mv, { drill: () => moveDrill(mv) });
   if (!svg) return "";
   const prior = r.comparatives && (r.comparatives.prior_label || r.comparatives.prior);
   return `<div class="card"><div class="card-head"><h3>AR movement — opening to closing</h3>
@@ -628,13 +744,13 @@ function panelOverview() {
     <div class="sect-label">Trend over the last ${tp.length} days</div>
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>AR &amp; past due by day</h3></div>
-        ${lineChart(tp, [{ key: "open", label: "Total AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }])}</div>
+        ${lineChart(tp, [{ key: "open", label: "Total AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }], { drill: (p, i) => dayDrill(p, i, tp) })}</div>
       <div class="card"><div class="card-head"><h3>Collected vs baseline by day</h3></div>
-        ${lineChart(tp, [{ key: "collected", label: "Collected", color: C_COLLECT }, { key: "target", label: "Baseline target", color: C_TARGET, dash: true }])}</div>
+        ${lineChart(tp, [{ key: "collected", label: "Collected", color: C_COLLECT }, { key: "target", label: "Baseline target", color: C_TARGET, dash: true }], { drill: (p, i) => dayDrill(p, i, tp) })}</div>
     </div>
     <div class="card"><div class="card-head"><h3>Daily collections by aging bucket</h3>
-      <span class="muted">where the cash came from, each day</span></div>
-      ${stackedDaily(tp, r.buckets)}</div>
+      <span class="muted">where the cash came from, each day · click a day for detail</span></div>
+      ${stackedDaily(tp, r.buckets, { drill: (p, i) => dayDrill(p, i, tp) })}</div>
 
     <div class="sect-label">As of ${esc(r.period_label || r.as_of)}</div>
     <div class="grid-2">
@@ -647,11 +763,11 @@ function panelOverview() {
       <div class="card"><div class="card-head"><h3>AR by business unit</h3><a class="link-btn" data-dim="bu">Breakdown ›</a></div><div id="ov-bu"><p class="muted">Loading…</p></div></div>
     </div>
     <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>Top analysts by collectible AR</h3><a class="link-btn" data-tab="analysts">Contest ›</a></div>${hbars(r.rows, { top: 8 })}</div>
-      <div class="card"><div class="card-head"><h3>Top customers by AR</h3><a class="link-btn" data-tab="customers">See all ›</a></div>${hbars(r.customers, { top: 8 })}</div>
+      <div class="card"><div class="card-head"><h3>Top analysts by collectible AR</h3><a class="link-btn" data-tab="analysts">Contest ›</a></div>${hbars(r.rows, { top: 8, drill: (row) => dimDrill(row, state.dimension) })}</div>
+      <div class="card"><div class="card-head"><h3>Top customers by AR</h3><a class="link-btn" data-tab="customers">See all ›</a></div>${hbars(r.customers, { top: 8, drill: (row) => dimDrill(row, "customer") })}</div>
     </div>`;
-  fetchDim("region").then((rows) => { const el = $("#ov-region"); if (el) el.innerHTML = hbars(rows, { top: 6 }); });
-  fetchDim("bu").then((rows) => { const el = $("#ov-bu"); if (el) el.innerHTML = hbars(rows, { top: 6, color: C_COLLECT }); });
+  fetchDim("region").then((rows) => { const el = $("#ov-region"); if (el) el.innerHTML = hbars(rows, { top: 6, drill: (row) => dimDrill(row, "region") }); });
+  fetchDim("bu").then((rows) => { const el = $("#ov-bu"); if (el) el.innerHTML = hbars(rows, { top: 6, color: C_COLLECT, drill: (row) => dimDrill(row, "bu") }); });
   $$("[data-dim]", panel).forEach((a) => a.onclick = () => { state.dimension = a.dataset.dim; state.tab = "breakdown"; renderReport(); });
   $$("[data-tab]", panel).forEach((a) => a.onclick = () => { state.tab = a.dataset.tab; renderReport(); });
 }
@@ -801,7 +917,7 @@ function panelBreakdown() {
       <label class="field inline"><span>Show</span><select id="topn">${topSel}</select></label>
     </div>
     <div class="card"><div class="card-head"><h3>${esc(dimLabel(state.dimension))} by total AR</h3>
-      <a class="link-btn" id="dl-xlsx">Export this view ›</a></div>${hbars(r.rows, { top: 14 })}</div>
+      <a class="link-btn" id="dl-xlsx">Export this view ›</a></div>${hbars(r.rows, { top: 14, drill: (row) => dimDrill(row, state.dimension) })}</div>
     <div class="card" style="margin-top:16px">${metricTable(r.rows)}</div>`;
   $$("#dim-pick input", panel).forEach((inp) => inp.onchange = () => { state.dimension = inp.value; state.topN = state.topN; loadReport(); });
   $("#topn", panel).onchange = (e) => { state.topN = e.target.value || null; loadReport(); };
@@ -829,8 +945,8 @@ function panelCustomers() {
     <td>${c.pastdue_pct == null ? "—" : pct(c.pastdue_pct)}</td><td>${money(c.collected)}</td><td>${money(c.deductions)}</td><td>${num(c.accounts)}</td></tr>`).join("");
   panel.innerHTML = `
     <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>Top customers by AR</h3></div>${hbars(rows, { top: 10 })}</div>
-      <div class="card"><div class="card-head"><h3>Top customers by past due</h3></div>${hbars(rows.slice().sort((a, b) => b.past_due - a.past_due), { value: "past_due", top: 10, color: PALETTE[5] })}</div>
+      <div class="card"><div class="card-head"><h3>Top customers by AR</h3></div>${hbars(rows, { top: 10, drill: (row) => dimDrill(row, "customer") })}</div>
+      <div class="card"><div class="card-head"><h3>Top customers by past due</h3></div>${hbars(rows.slice().sort((a, b) => b.past_due - a.past_due), { value: "past_due", top: 10, color: PALETTE[5], drill: (row) => dimDrill(row, "customer") })}</div>
     </div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>All customers</h3><span class="muted">${rows.length} shown</span></div>
       <div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
@@ -1356,6 +1472,17 @@ async function boot() {
   await loadWorkspaces();
   window.addEventListener("hashchange", route);
   route();
+
+  // click-to-drill: a mark carrying data-drill opens the figures behind it. Delegated so it covers
+  // every chart (including ones re-rendered async), and works on SVG marks via closest().
+  document.addEventListener("click", (e) => {
+    const m = e.target.closest && e.target.closest("[data-drill]");
+    if (m && !e.target.closest(".drill-panel")) {
+      const d = DRILL[+m.dataset.drill];
+      if (d) { e.preventDefault(); openDrill(d); }
+    }
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrill(); });
 
   $("#btn-theme").onclick = () => {
     const cur = document.documentElement.getAttribute("data-theme");

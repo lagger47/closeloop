@@ -76,6 +76,13 @@ def test_full_walkthrough(page, server):
     assert page.locator(".insights .ins").count() >= 1
     assert page.locator(".hchart svg").count() >= 3  # trend lines + stacked daily + splits
 
+    # Click-to-drill: a chart mark opens the figures behind it, with a focus-the-slice action
+    page.locator(".hb.ck[data-drill]").first.click()
+    page.wait_for_selector("#drill:not([hidden]) .drill-panel")
+    assert page.locator(".drill-table tr").count() >= 3
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#drill:not([hidden])", state="detached")
+
     # Breakdown: switch dimension to region
     page.click('#tabs button[data-tab="breakdown"]')
     page.wait_for_selector("#dim-pick")
