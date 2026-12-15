@@ -221,6 +221,15 @@ def test_exports(demo_ws, client):
     wb = load_workbook(BytesIO(xl.content))
     assert wb.sheetnames[0] == "Executive summary"
 
+    # promise-to-pay: collectors' "Set to pay / PTP" notes surface as their own section and sheet,
+    # account-level, so management can see who committed to pay and how much.
+    assert "<h2>Promise to pay</h2>" in ht.text and "Promised to pay" in ht.text
+    assert "Promise to pay" in wb.sheetnames
+    pw = wb["Promise to pay"]
+    assert [pw.cell(4, i).value for i in range(1, 8)] == \
+        ["#", "Customer", "Credit analyst", "Promised to pay", "Past due", "Aging", "Status note"]
+    assert isinstance(pw.cell(5, 4).value, (int, float)) and pw.cell(5, 4).value > 0  # a real promised amount
+
     # the export honours the as_of day — an earlier day differs from the latest, and the
     # filename and report heading name that day (fixes "export always gives the latest day").
     days = client.get(f"/api/workspaces/{wid}/report").json()["periods"]

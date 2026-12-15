@@ -25,7 +25,15 @@ AR_COLUMNS = [
     "Document Number", "Document Type", "Document Type Name", "Net Due Date",
     "Overdue / Current-Future", "Aging Bucket", "Amount in USD", "Debit/Credit Ind.",
     "Category of Deductions", "Teams Responsible for Action", "Portfolio Finance Leader",
+    "Collection Status",
 ]
+
+# Free-text collector statuses. The first group are promises to pay (PTP) the app detects; the
+# rest are ordinary non-promise notes, so detection has to be more than "any status present".
+_PTP_STATUSES = ["Set to Pay", "SET TO PAY", "Promise to pay", "PTP - following up",
+                 "Customer committed to pay", "Payment arranged", "Will pay this week"]
+_OTHER_STATUSES = ["", "", "", "Dunning letter sent", "Awaiting remittance advice",
+                   "Disputed - with customer", "No response", "Escalated to manager"]
 
 DOC_TYPE_NAME = {"DR": "Invoice", "RV": "Billing doc", "DB": "Debit memo",
                  "DG": "Credit memo", "DA": "Deduction / dispute", "DZ": "Payment"}
@@ -125,6 +133,13 @@ def generate_ar(seed: int = 5, days: int = 10, end: str = "2026-12-11") -> list[
         if amount is None:
             amount = round(rng.uniform(3_000, 48_000), 2)
         due = as_of - _timedelta(days=rng.randint(5, 115)) if past else as_of + _timedelta(days=rng.randint(6, 45))
+        # A collector note: overdue invoices sometimes carry a promise to pay; disputes read "Disputed".
+        if doc_type == "DA":
+            status = "Disputed - with customer"
+        elif doc_type in ("DR", "RV", "DB") and past and rng.random() < 0.38:
+            status = rng.choice(_PTP_STATUSES)
+        else:
+            status = rng.choice(_OTHER_STATUSES)
         book.append({
             "ERP System": "SAP S/4", "Region": p["region"], "Country": p["country"],
             "Responsible AR Person": p["credit_analyst"], "BU Split": p["bu"],
@@ -134,7 +149,7 @@ def generate_ar(seed: int = 5, days: int = 10, end: str = "2026-12-11") -> list[
             "Document Type": doc_type, "Document Type Name": DOC_TYPE_NAME.get(doc_type, doc_type),
             "_due": due, "Amount in USD": amount, "Debit/Credit Ind.": "H" if amount < 0 else "S",
             "Category of Deductions": reason or "", "Teams Responsible for Action": p["team"],
-            "Portfolio Finance Leader": p["leader"], "_cust": p["customer_no"],
+            "Portfolio Finance Leader": p["leader"], "_status": status, "_cust": p["customer_no"],
             "_scale": p["scale"], "_weights": p["weights"],
         })
         doc[0] += 1
@@ -188,7 +203,7 @@ def generate_ar(seed: int = 5, days: int = 10, end: str = "2026-12-11") -> list[
         for v in book:
             bucket, flag = aging_bucket(v["_due"], day)
             rows.append({**{k: v[k] for k in v if not k.startswith("_")},
-                         "Net Due Date": v["_due"].isoformat(),
+                         "Net Due Date": v["_due"].isoformat(), "Collection Status": v["_status"],
                          "Overdue / Current-Future": flag, "Aging Bucket": bucket})
         df = pd.DataFrame(rows, columns=AR_COLUMNS)
         snapshots.append((day.isoformat(), df))

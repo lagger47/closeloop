@@ -699,6 +699,38 @@ function attentionCard(risk) {
   return `<div class="card attn-card"><div class="card-head"><h3>Needs attention</h3><span class="muted">what to chase today</span></div>${body}</div>`;
 }
 
+/* Promise to pay: commitments a collector recorded in the status/notes column, surfaced by
+   account, customer and analyst so a team can chase (and bank) what was promised. */
+function ptpCard(r) {
+  if (!r.has_ptp) return "";
+  const t = r.team, items = r.ptp_items || [];
+  if (!(t.ptp > 0) && !items.length) {
+    return `<div class="card"><div class="card-head"><h3>Promise to pay</h3>
+      <span class="muted">from the status column</span></div>
+      <p class="muted">No open promises to pay right now. When a collector marks an item “Set to pay”, “PTP”, etc., it shows here.</p></div>`;
+  }
+  const byDim = (r.rows || []).filter((x) => x.ptp > 0).sort((a, b) => b.ptp - a.ptp);
+  const byCust = (r.customers || []).filter((x) => x.ptp > 0).sort((a, b) => b.ptp - a.ptp);
+  const rows = items.slice(0, 40).map((it) => `<tr>
+      <td class="l">${esc(it.customer || it.customer_no)}</td>
+      <td class="l">${esc(it.credit_analyst)}</td>
+      <td>${money(it.amount)}</td>
+      <td class="l">${esc(it.aging_bucket)}</td>
+      <td class="l"><span class="ptp-tag">${esc(it.status)}</span></td></tr>`).join("");
+  return `<div class="card ptp-card">
+    <div class="card-head"><h3>Promise to pay <span class="ptp-sum">${money(t.ptp)} · ${num(t.ptp_accounts)} account${t.ptp_accounts === 1 ? "" : "s"}</span></h3>
+      <span class="muted">what customers committed to pay — read from the status column</span></div>
+    <div class="grid-2">
+      <div><div class="sub-h">By ${esc(dimLabel(state.dimension))}</div>${hbars(byDim, { value: "ptp", color: C_COLLECT, top: 6, drill: (row) => dimDrill(row, state.dimension) })}</div>
+      <div><div class="sub-h">By customer</div>${hbars(byCust, { value: "ptp", color: C_AR, top: 6, drill: (row) => dimDrill(row, "customer") })}</div>
+    </div>
+    <div class="sub-h" style="margin-top:14px">Accounts with an open promise <span class="muted">(${items.length})</span></div>
+    <div class="table-wrap short"><table class="data-table"><thead><tr>
+      <th class="l">Customer</th><th class="l">Credit analyst</th><th>Promised</th><th class="l">Aging</th><th class="l">Status</th>
+    </tr></thead><tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+
 /* reconciliation: tie Total AR back to the raw Amount column so the number is verifiable */
 function reconCard(rec) {
   if (!rec) return "";
@@ -733,6 +765,7 @@ function panelOverview() {
       ${kpi("Collected (day)", money(t.collected), `<span class="delta-ctx">${money(t.collected_pastdue, { compact: true })} past due</span>`)}
       ${kpi("Baseline target", money(t.target), t.attainment != null ? `<span class="delta ${t.attainment >= 1 ? "good" : "bad"}">${pct(t.attainment)} attained</span>` : "")}
       ${kpi("Deductions open", money(t.deductions), `<span class="delta-ctx">${money(t.deductions_resolved, { compact: true })} resolved today</span>`)}
+      ${r.has_ptp ? kpi("Promised to pay", money(t.ptp), `<span class="delta-ctx">${num(t.ptp_accounts)} account${t.ptp_accounts === 1 ? "" : "s"} committed</span>`) : ""}
       ${kpi("Customers", num(t.customers), `<span class="delta-ctx">${num(t.accounts)} open items</span>`)}
       ${kpi("Analysts", num(t.groups), `<span class="delta-ctx">in this book</span>`)}
     </div>
@@ -740,6 +773,8 @@ function panelOverview() {
 
     ${(movementCard(r) || attentionCard(r.insights && r.insights.risk))
       ? `<div class="grid-2">${movementCard(r)}${attentionCard(r.insights && r.insights.risk)}</div>` : ""}
+
+    ${ptpCard(r)}
 
     <div class="sect-label">Trend over the last ${tp.length} days</div>
     <div class="grid-2">
@@ -785,7 +820,7 @@ const METRICS = [
   ["pastdue_pct", "Past due %", pct], ["collected", "Collected", money],
   ["collected_pastdue", "Collected (past due)", money], ["deductions", "Deductions open", money],
   ["deductions_resolved", "Deductions resolved", money], ["credits", "Credit memos", money],
-  ["accounts", "Open items", num], ["customers", "Customers", num],
+  ["ptp", "Promised to pay", money], ["accounts", "Open items", num], ["customers", "Customers", num],
 ];
 
 function metricTable(rows, { sortKey = "open" } = {}) {

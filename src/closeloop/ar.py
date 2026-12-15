@@ -38,6 +38,8 @@ ROLES = [
     {"key": "aging_bucket", "label": "Aging bucket", "hint": "Current, 1-30, 31-60, …"},
     {"key": "days", "label": "Days delinquent", "hint": "Alternative to a due date"},
     {"key": "reason_code", "label": "Reason / deduction code", "hint": "Deduction category"},
+    {"key": "status", "label": "Status / promise-to-pay note",
+     "hint": "Free-text collector status like 'Set to pay', 'PTP', 'Promise to pay'"},
     {"key": "analyst", "label": "AR owner (in the report)", "hint": "Responsible AR person, if the report carries one"},
     {"key": "region", "label": "Region"},
     {"key": "plant", "label": "Plant"},
@@ -77,9 +79,19 @@ MEASURES = [
     {"key": "deductions", "label": "Deductions open", "money": True, "good_down": True},
     {"key": "deductions_resolved", "label": "Deductions resolved", "money": True},
     {"key": "credits", "label": "Credit memos", "money": True},
+    {"key": "ptp", "label": "Promised to pay", "money": True},
     {"key": "attainment", "label": "Baseline attainment", "pct": True},
 ]
 _MEASURE_KEYS = [m["key"] for m in MEASURES]
+
+# A "promise to pay" (PTP) is a collector commitment recorded in a free-text status/notes column.
+# These are the phrases that mark one; matched case-insensitively as substrings. Overridable per
+# workspace via the mapping's "ptp_phrases" (so a team can add their own wording).
+DEFAULT_PTP_PHRASES = [
+    "set to pay", "promise to pay", "promised to pay", "promise-to-pay", "ptp", "p2p",
+    "payment promised", "committed to pay", "will pay", "agreed to pay", "payment arranged",
+    "payment plan", "pay on",
+]
 
 TYPES = [
     {"type": "invoice", "label": "Invoice / receivable"},
@@ -118,6 +130,9 @@ def suggest_mapping(profile: list[dict], info: dict | None = None) -> dict:
         "aging_bucket": ["aging bucket"],
         "days": ["days deliquent", "days delinquent", "days past due", "age"],
         "reason_code": ["category of deductions", "reason code description", "reason code", "rc category"],
+        "status": ["collection status", "collector status", "ptp status", "ar status", "dunning status",
+                   "collector note", "collector comments", "collection notes", "action taken", "status",
+                   "comments", "remarks", "notes"],
         "analyst": ["responsible ar person", "area owner", "collections analyst", "ar analyst", "collector"],
         "region": ["region"],
         "plant": ["plant"],
@@ -376,6 +391,23 @@ def _auto_aging(df: pd.DataFrame) -> tuple[str, str] | None:
     return None
 
 
+def _ptp_phrases(mapping: dict) -> list[str]:
+    raw = mapping.get("ptp_phrases")
+    phrases = [str(p).strip().casefold() for p in raw if str(p).strip()] if isinstance(raw, (list, tuple)) else []
+    return phrases or DEFAULT_PTP_PHRASES
+
+
+def _ptp_mask(df: pd.DataFrame, mapping: dict, status: pd.Series | None) -> pd.Series:
+    """Rows whose status/notes text marks a promise to pay (contains any configured PTP phrase)."""
+    if status is None:
+        return pd.Series(False, index=df.index)
+    text = status.astype(str).str.casefold()
+    mask = pd.Series(False, index=df.index)
+    for ph in _ptp_phrases(mapping):
+        mask = mask | text.str.contains(re.escape(ph), regex=True, na=False)
+    return mask
+
+
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
     aod = _as_of_date(as_of)
     # An overdue flag or aging bucket: past due is positively identified; current and future are excluded.
@@ -426,8 +458,15 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
     cust_name = _key_text(_col(df, mapping, "customer")) if _col(df, mapping, "customer") is not None else cust_no
     doc_no = _key_text(_col(df, mapping, "document_no")) if _col(df, mapping, "document_no") is not None else None
 
+    status_col = _col(df, mapping, "status")
+    status = _key_text(status_col) if status_col is not None else None
+    ptp = _ptp_mask(df, mapping, status)
+
     data = {"customer_no": cust_no, "customer": cust_name, "open": open_amt, "cur": cur, "past": past,
-            "type": classify(df, mapping)}
+            "type": classify(df, mapping),
+            "status": status if status is not None else pd.Series([""] * n, index=df.index),
+            # promised-to-pay amount = the open balance on rows a collector flagged as a promise
+            "ptp": open_amt.where(ptp, 0.0)}
     for dim in _ROLE_DIMS:
         col = _col(df, mapping, dim)
         data[dim] = _key_text(col).replace("(blank)", _BLANK) if col is not None else pd.Series([_BLANK] * n, index=df.index)
@@ -561,10 +600,16 @@ def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.Dat
     if dimension not in today.columns:
         dimension = "credit_analyst"
 
-    g_open = today.groupby(dimension).agg(open=("open", "sum"), cur=("cur", "sum"), past=("past", "sum"),
-                                          accounts=("key", "nunique"), customers=("customer_no", "nunique"))
+    agg = {"open": ("open", "sum"), "cur": ("cur", "sum"), "past": ("past", "sum"),
+           "accounts": ("key", "nunique"), "customers": ("customer_no", "nunique")}
+    if "ptp" in today.columns:
+        agg["ptp"] = ("ptp", "sum")
+    g_open = today.groupby(dimension).agg(**agg)
     g_ded = ded.assign(a=ded["open"].abs()).groupby(dimension)["a"].sum()
     g_cre = cre.assign(a=cre["open"].abs()).groupby(dimension)["a"].sum()
+    # accounts (open items) carrying a promise to pay, per group
+    ptp_rows = today[today["ptp"] > 0] if "ptp" in today.columns else today.iloc[0:0]
+    g_ptp_acc = ptp_rows.groupby(dimension)["key"].nunique() if len(ptp_rows) else pd.Series(dtype=int)
 
     if len(detail):
         d = detail.copy()
@@ -597,6 +642,8 @@ def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.Dat
             "collected": coll, "collected_current": coll_cur, "collected_pastdue": coll - coll_cur,
             "deductions": float(g_ded.get(name, 0.0)), "credits": float(g_cre.get(name, 0.0)),
             "deductions_resolved": float(f_res.get(name, 0.0)) if len(f_res) else 0.0,
+            "ptp": float(g_open["ptp"].get(name, 0.0)) if "ptp" in g_open.columns and name in g_open.index else 0.0,
+            "ptp_accounts": int(g_ptp_acc.get(name, 0)) if len(g_ptp_acc) else 0,
         }
         ov = overrides.get(name)
         target = float(ov) if ov not in (None, "") else (pastv if basis == "past_due" else openv) * pct
@@ -630,6 +677,7 @@ def _totals(rows: list[dict]) -> dict:
         "deductions": sum(r["deductions"] for r in rows), "credits": sum(r["credits"] for r in rows),
         "deductions_resolved": sum(r["deductions_resolved"] for r in rows),
         "accounts": sum(r["accounts"] for r in rows), "customers": sum(r["customers"] for r in rows),
+        "ptp": sum(r.get("ptp", 0) or 0 for r in rows), "ptp_accounts": sum(r.get("ptp_accounts", 0) or 0 for r in rows),
         "target": target, "attainment": (coll / target if target > 0 else None),
         "collected_by_bucket": by_bucket, "groups": len(rows),
     }
@@ -807,6 +855,7 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
         "dim_label": DIM_LABEL.get(dimension, dimension), "buckets": buckets, "baseline": baseline,
         "insights": ins,
         "rows": rows, "team": team, "customers": customers[:50],
+        "ptp_items": _ptp_items(today_f), "has_ptp": bool(mapping.get("status")),
         "aging": _aging(today_f, mapping, coll_types), "trend": _trend(by_day, dates, as_of),
         "reconciliation": reconciliation(today_f, mapping),
         "collected_by_bucket": _bucket_series(team), "prior": dates[idx - 1] if idx > 0 else None,
@@ -814,6 +863,25 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
         "periods": dates, "has_prior": idx > 0, "notes": notes,
         "mapping_applied": bool(analyst_map),
     }
+
+
+def _ptp_items(today: pd.DataFrame, top: int = 100) -> list[dict]:
+    """The open items a collector flagged as a promise to pay — account-level, biggest first."""
+    if "ptp" not in today.columns:
+        return []
+    f = today[today["ptp"] > 0]
+    if not len(f):
+        return []
+    f = f.sort_values("ptp", ascending=False).head(top)
+    out = []
+    for _, r in f.iterrows():
+        out.append({
+            "customer_no": str(r.get("customer_no", "")), "customer": str(r.get("customer", "")),
+            "credit_analyst": str(r.get("credit_analyst", "")), "dispute_analyst": str(r.get("dispute_analyst", "")),
+            "amount": float(r.get("ptp", 0.0)), "past_due": float(r.get("past", 0.0)),
+            "aging_bucket": str(r.get("aging_bucket", "")), "status": str(r.get("status", "")),
+        })
+    return out
 
 
 def _bucket_series(team: dict) -> list[dict]:
@@ -966,6 +1034,13 @@ _COLS_TREND = [
     ("collected_pastdue_pct", "% Collected from Past Due", "pct"), ("credits", "Credit memos", "money"),
     ("deductions", "Disputed Amount", "money"),
 ]
+# Promise-to-pay items the collector flagged ("Set to pay", "PTP", ...) — account level, biggest first.
+_COLS_PTP = [
+    ("rank", "#", "rank"),
+    ("customer", "Customer", "text"), ("credit_analyst", "Credit analyst", "text"),
+    ("amount", "Promised to pay", "money"), ("past_due", "Past due", "money"),
+    ("aging_bucket", "Aging", "text"), ("status", "Status note", "text"),
+]
 
 
 def _cols_named(label: str, base=None) -> list[tuple]:
@@ -1063,6 +1138,7 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
         "customers": customers_all[:top],
         "customer_groups": by("customer_group", top) if present("customer_group") else [],
         "has_customer_group": present("customer_group"),
+        "ptp_items": _ptp_items(parsed[as_of]), "has_ptp": bool(mapping.get("status")),
         "trend": [{"date": d, **_derive(tot_by_day[d])} for d in dates],
         "aging": _aging(parsed[as_of], mapping, coll_types),
         "insights": ins,
@@ -1348,6 +1424,19 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
     cg = section("By customer group", report.get("customer_groups", []), _cols_named("Customer group")) \
         if report.get("has_customer_group") else ""
 
+    ptp_items = report.get("ptp_items") or []
+    ptp = ""
+    if report.get("has_ptp") and ptp_items:
+        prows = [{**it, "rank": i} for i, it in enumerate(ptp_items, 1)]
+        ptp_total = sum(float(it.get("amount") or 0) for it in ptp_items)
+        pchart = _svg_hbars([{"name": it["customer"], "open": it["amount"]} for it in ptp_items[:15]],
+                            cur, "open", None)
+        ptp = (f'<h2>Promise to pay</h2>'
+               f'<div class="sub">{len(ptp_items)} account(s) flagged by collectors · '
+               f'<b>{_esc(_nice_money(ptp_total, cur))}</b> promised</div>'
+               f'<div class="card"><h3>Promised to pay by customer — ranked high to low</h3>{pchart}</div>'
+               f"{_table(prows, _COLS_PTP, cur)}")
+
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
@@ -1369,7 +1458,7 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         "<h2>By credit analyst</h2>"
         f'<div class="card"><h3>Total AR by analyst (past due overlaid)</h3>{_svg_hbars(report.get("credit_analysts", []), cur, "open", "past_due")}</div>'
         f"{_table(report.get('credit_analysts', []), _COLS_CREDIT, cur)}"
-        f"{disp}{plant}{cg}{cust}"
+        f"{disp}{plant}{cg}{cust}{ptp}"
         f'<div class="foot">CloseLoop AR · generated {_esc(gen)} · figures in {_esc(cur)}. '
         "Total AR is the full open-item amount column (net of credit memos and deductions); past due is "
         "whatever is not current or future; collected and deductions-cleared are the day-on-day drops.</div>"
@@ -1429,7 +1518,7 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
             ws.column_dimensions[get_column_letter(ci)].width = 5 if kind == "rank" else (26 if kind == "text" else 16)
         return top_row + len(rows)  # last data row
 
-    def ar_bar(ws, header_row, last_row, cols):
+    def ar_bar(ws, header_row, last_row, cols, title="Total AR (ranked)"):
         if last_row <= header_row:
             return
         keys = [k for k, _l, _ki in cols]
@@ -1438,7 +1527,7 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         val_col = (keys.index("open") + 1) if "open" in keys else cat_col + 1
         chart = BarChart()
         chart.type = "bar"
-        chart.title = "Total AR (ranked)"
+        chart.title = title
         chart.height = min(2.2 + 0.45 * (last_row - header_row), 18)
         chart.width = 11
         chart.add_data(Reference(ws, min_col=val_col, min_row=header_row, max_row=last_row), titles_from_data=True)
@@ -1587,6 +1676,17 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
     if report.get("has_customer_group"):
         dim_sheet("By customer group", report.get("customer_groups", []), _cols_named("Customer group"))
     dim_sheet("Top customers", report.get("customers", []), _cols_named("Customer"))
+    ptp_items = report.get("ptp_items") or []
+    if report.get("has_ptp") and ptp_items:
+        prows = [{**it, "rank": i} for i, it in enumerate(ptp_items, 1)]
+        pw = wb.create_sheet("Promise to pay")
+        ptp_total = sum(float(it.get("amount") or 0) for it in ptp_items)
+        pw.cell(1, 1, f"{company} — Promise to pay").font = title_font
+        pw.cell(2, 1, f"As of {as_of} · {len(ptp_items)} account(s) · {int(ptp_total):,} {cur} promised "
+                      "· flagged by collector status").font = sub_font
+        last = write_table(pw, 4, _COLS_PTP, prows)
+        pw.freeze_panes = pw.cell(5, 1)
+        ar_bar(pw, 4, last, _COLS_PTP, title="Promised to pay (ranked)")
 
     buf = io.BytesIO()
     wb.save(buf)

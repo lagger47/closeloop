@@ -154,6 +154,45 @@ def test_past_due_detected_even_when_aging_column_is_not_mapped():
     assert round(frame["cur"].sum()) == 1200
 
 
+def test_promise_to_pay_detected_from_free_text_status():
+    """Collectors type a free-text status like 'Set to pay' / 'PTP'. The engine flags those open
+    items as promise-to-pay and surfaces them account-level (customer, analyst, amount, status)."""
+    df = pd.DataFrame({
+        "Account": ["100", "100", "200", "300"],
+        "Name 1": ["Acme", "Acme", "Globex", "Initech"],
+        "Document Type": ["DR", "DR", "DR", "DR"],
+        "Overdue / Current-Future": ["Overdue", "Overdue", "Overdue", "Current"],
+        "Amount in USD": [1000, 400, 600, 900],
+        "Collection Status": ["SET TO PAY", "Dunning letter sent", "Promise to pay", "No response"],
+    })
+    mapping = {
+        "amount": "Amount in USD", "customer_no": "Account", "customer": "Name 1",
+        "doc_type": "Document Type", "overdue_flag": "Overdue / Current-Future",
+        "status": "Collection Status", "default_type": "invoice", "collectible": ["invoice"],
+    }
+
+    rep = ar.run([("2026-01-01", df)], mapping, _analyst_map(), dimension="credit_analyst")
+    assert rep["has_ptp"] is True
+    items = {it["customer_no"]: it for it in rep["ptp_items"]}
+    # only the two flagged open items are promises: Acme's 1000 (SET TO PAY) and Globex's 600 (Promise to pay)
+    assert set(items) == {"100", "200"}
+    assert round(items["100"]["amount"]) == 1000 and "SET TO PAY" in items["100"]["status"]
+    assert round(items["200"]["amount"]) == 600
+    assert sum(round(it["amount"]) for it in rep["ptp_items"]) == 1600
+
+    # the same promises flow into the leadership pack used by the exports
+    lead = ar.leadership([("2026-01-01", df)], mapping, _analyst_map())
+    assert lead["has_ptp"] is True and len(lead["ptp_items"]) == 2
+
+
+def test_no_promise_to_pay_section_without_a_status_column():
+    """With no status column mapped, has_ptp is False and no PTP items are produced — the section
+    simply doesn't appear rather than showing empty."""
+    df = _snap([["100", "Acme", "INV1", "DR", "Overdue", "NA", "P1", 1000]])
+    rep = ar.run([("2026-01-01", df)], _mapping(), _analyst_map())
+    assert rep["has_ptp"] is False and rep["ptp_items"] == []
+
+
 def test_total_ar_equals_the_whole_amount_column():
     """Total AR must equal SUM(amount) across every row, netting credits and deductions — so the
     headline ties to Excel. Here: 1000 + 500 - 120 - 80 = 1300."""
