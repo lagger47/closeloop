@@ -190,7 +190,7 @@ def generate_ar(seed: int = 5, days: int = 10, end: str = "2026-12-11") -> list[
     for i, day in enumerate(biz):
         if i > 0:
             for p in by_customer:
-                collect(p, p["scale"] * p["weights"][i], day)
+                collect(p, p["scale"] * p["weights"][i % len(p["weights"])], day)
                 if rng.random() < 0.4:
                     resolve_deduction(p)
             for p in by_customer:

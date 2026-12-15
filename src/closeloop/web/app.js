@@ -592,8 +592,15 @@ function dimLabel(key) {
 }
 
 /* ------------------------------------------------------------------ panels */
+// Bumped on every panel (re)render. An async panel captures it and, after its fetch resolves,
+// bails if it no longer matches — so a slow tab's late render can't clobber the panel the user
+// has since switched to (e.g. a fast Explore → Analysts switch leaving Explore under the Analysts tab).
+let PANEL_SEQ = 0;
+function panelStale(seq) { return seq !== PANEL_SEQ; }
+
 function renderPanel() {
   resetDrill();   // chart marks re-stamp their data-drill indices on each render
+  PANEL_SEQ++;
   const fn = { overview: panelOverview, explore: panelExplore, analysts: panelAnalysts, breakdown: panelBreakdown,
     customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
@@ -838,6 +845,7 @@ function exMeasureMeta(key) {
   return (state.explore.measures || []).find((m) => m.key === key) || { key, label: key, money: true };
 }
 async function panelExplore() {
+  const seq = PANEL_SEQ;
   const panel = $("#panel");
   if (state.exCompare && state.exCompare === state.asOf) state.exCompare = null;
   if (!state.explore || state.explore._sig !== exSig()) {
@@ -847,9 +855,11 @@ async function panelExplore() {
     if (state.exCompare) params.set("compare", state.exCompare);
     if (state.filters.length) params.set("filters", JSON.stringify(state.filters));
     try {
-      state.explore = await getJSON(`/api/workspaces/${state.ws.id}/explore?${params}`);
+      const data = await getJSON(`/api/workspaces/${state.ws.id}/explore?${params}`);
+      if (panelStale(seq)) return;   // user switched tabs while this was loading
+      state.explore = data;
       state.explore._sig = exSig();
-    } catch (e) { panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    } catch (e) { if (!panelStale(seq)) panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
     if (!(state.explore.measures || []).some((m) => m.key === state.exMeasure)) state.exMeasure = "open";
   }
   renderExplore();
@@ -1032,9 +1042,11 @@ function wireBaseline(panel, dimLbl) {
 
 async function panelAnalysts() {
   if (state.analyst) return analystDetail(state.analyst);
+  const seq = PANEL_SEQ;
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading analysts…</p>`;
   const rep = await fetchReport(state.analystDim);
+  if (panelStale(seq)) return;   // a later tab switch owns the panel now
   const base = rep.baseline || curBaseline();
   const dimLbl = rep.dim_label || dimLabel(state.analystDim);
   const rows = rep.rows.slice().sort(byAttainment);
@@ -1080,13 +1092,15 @@ async function panelAnalysts() {
 }
 
 async function analystDetail(name) {
+  const seq = PANEL_SEQ;
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading ${esc(name)}…</p>`;
   const params = new URLSearchParams({ name, dimension: state.analystDim });
   if (state.asOf) params.set("as_of", state.asOf);
   let d;
   try { d = await getJSON(`/api/workspaces/${state.ws.id}/analyst?${params}`); }
-  catch (e) { toast(e.message, "err"); state.analyst = null; return panelAnalysts(); }
+  catch (e) { if (panelStale(seq)) return; toast(e.message, "err"); state.analyst = null; return panelAnalysts(); }
+  if (panelStale(seq)) return;   // tab switched while loading this analyst
   const s = d.summary, base = d.baseline || curBaseline();
   const ov = (base.overrides || {})[name];
   const custHead = `<th class="l">Customer</th><th>Open AR</th><th>Past due</th><th>Past due %</th><th>Collected</th><th>Deductions</th><th>Open items</th>`;
@@ -1150,9 +1164,11 @@ async function analystDetail(name) {
 
 /* ------------------------------------------------------------------ analyst mapping */
 async function panelMapping() {
+  const seq = PANEL_SEQ;
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading mapping…</p>`;
   const data = await getJSON(`/api/workspaces/${state.ws.id}/analysts`);
+  if (panelStale(seq)) return;
   const rows = data.rows;
   const head = `<th class="l">Customer #</th><th class="l">Name</th><th class="l">Credit analyst</th><th class="l">Dispute analyst</th><th class="l">Email</th>`;
   const body = rows.map((r, i) => `<tr data-i="${i}">
@@ -1192,9 +1208,11 @@ async function panelMapping() {
 /* ------------------------------------------------------------------ columns & rules */
 let setupMapping = null;
 async function panelSetup() {
+  const seq = PANEL_SEQ;
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading mapping…</p>`;
   const data = await getJSON(`/api/workspaces/${state.ws.id}/mapping`);
+  if (panelStale(seq)) return;
   setupMapping = JSON.parse(JSON.stringify(data.mapping));
   renderSetup(data);
 }
@@ -1301,12 +1319,14 @@ async function saveSetup() {
 
 /* ------------------------------------------------------------------ daily uploads */
 async function panelUploads() {
+  const seq = PANEL_SEQ;
   const panel = $("#panel");
   panel.innerHTML = `<p class="muted">Loading…</p>`;
   const [ps, ai] = await Promise.all([
     getJSON(`/api/workspaces/${state.ws.id}/periods`),
     getJSON(`/api/workspaces/${state.ws.id}/auto-import`),
   ]);
+  if (panelStale(seq)) return;
   const rows = ps.slice().reverse().map((p) => `<tr>
     <td class="l">${esc(p.label)}</td><td class="l">${esc(p.filename || "")}</td><td>${num(p.row_count)}</td>
     <td class="l">${p.warnings && p.warnings.length ? `<span class="chip warn">${esc(p.warnings[0])}</span>` : "<span class='muted'>ok</span>"}</td>

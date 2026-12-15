@@ -73,8 +73,14 @@ def test_full_walkthrough(page, server):
     # Overview KPIs + insight strip present
     kpis = page.locator(".kpi-label").all_inner_texts()
     assert "Total AR" in kpis and "Past due" in kpis and "Baseline target" in kpis
+    assert "Promised to pay" in kpis                  # PTP KPI tile
     assert page.locator(".insights .ins").count() >= 1
     assert page.locator(".hchart svg").count() >= 3  # trend lines + stacked daily + splits
+
+    # Promise-to-pay card (demo carries a status column with "Set to pay"/"PTP" notes)
+    assert page.locator(".ptp-card").count() == 1
+    assert page.locator(".ptp-card tbody tr").count() >= 1
+    assert page.locator(".ptp-card .ptp-tag").count() >= 1   # the status note shown as a tag
 
     # Click-to-drill: a chart mark opens the figures behind it, with a focus-the-slice action
     page.locator(".hb.ck[data-drill]").first.click()
@@ -144,6 +150,15 @@ def test_full_walkthrough(page, server):
     # Daily uploads history
     page.click('#tabs button[data-tab="uploads"]')
     page.wait_for_selector(".data-table tbody tr")
+
+    # Regression: a fast switch between two async panels must not leave the slower one's
+    # late render under the newly-selected tab (explore's fetch resolving after analysts rendered).
+    page.click('#tabs button[data-tab="explore"]')
+    page.click('#tabs button[data-tab="analysts"]')   # switch before explore finishes loading
+    page.wait_for_selector(".podium")                 # analysts content wins
+    page.wait_for_timeout(1500)                       # let the stale explore fetch resolve
+    assert page.locator("#panel .ex-toolbar").count() == 0, "stale Explore render clobbered Analysts"
+    assert page.locator('#tabs button[data-tab="analysts"][aria-selected="true"]').count() == 1
 
     # Home / portfolio
     page.click("#brand-home")
