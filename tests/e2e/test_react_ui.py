@@ -1,0 +1,152 @@
+"""End-to-end checks for the React app served at "/" (the classic page lives at /classic)."""
+import os
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+uvicorn = pytest.importorskip("uvicorn")
+pytest.importorskip("playwright")
+
+from closeloop.api import create_app  # noqa: E402
+
+pytestmark = pytest.mark.e2e
+UI_BUILT = (Path(__file__).resolve().parents[2] / "src" / "closeloop" / "web" / "ui" / "index.html").is_file()
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    if not UI_BUILT:
+        pytest.skip("React app not built (run npm run build in frontend/)")
+    port = _free_port()
+    app = create_app(str(tmp_path_factory.mktemp("rx") / "rx.db"))
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    for _ in range(100):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}"
+    srv.should_exit = True
+    t.join(timeout=5)
+
+
+@pytest.fixture
+def page(server):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        exe = os.environ.get("CHROMIUM_PATH", "/opt/pw-browsers/chromium")
+        try:
+            browser = p.chromium.launch()
+        except Exception:
+            if not os.path.exists(exe):
+                pytest.skip("Chromium not available")
+            browser = p.chromium.launch(executable_path=exe, args=["--headless", "--no-sandbox"])
+        pg = browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors: list[str] = []
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg._cl_errors = errors
+        yield pg
+        browser.close()
+
+
+def _open_demo(page, server):
+    page.goto(server + "/#/home", wait_until="networkidle")
+    if page.locator("#btn-demo-hero").count():
+        page.click("#btn-demo-hero")
+    else:
+        page.locator(".port-card").first.click()
+    page.wait_for_selector(".kpi", timeout=60000)
+
+
+# distinct grid rows in the Breakdown table (pinned + scrolling parts render one element each)
+ROWS = "new Set([...document.querySelectorAll('[data-testid=bd-grid] .ag-row[row-index]')].map(e => e.getAttribute('row-index'))).size"
+
+
+def _tab(page, key):
+    page.click(f'[data-tab="{key}"]')
+    page.wait_for_function("() => !document.querySelector('[aria-busy=true]')", timeout=30000)
+
+
+def test_every_page_renders_without_errors(page, server):
+    _open_demo(page, server)
+    labels = " ".join(page.locator(".kpi").all_inner_texts())
+    for k in ("Total AR", "Past due", "Collected (MTD)", "Promised to pay", "Baseline target"):
+        assert k in labels
+    assert page.locator('[data-testid="exec-summary"] .ins').count() >= 3
+    assert page.locator(".ptp-card").count() == 1
+    assert "When it should be collected" in page.locator(".ptp-card").inner_text()
+    for key, must in [("month", "Day by day"), ("collections", "How the cash came in"), ("disputes", "Resolved this month"),
+                      ("analysts", "Leaderboard"), ("breakdown", "Break down by"), ("leaders", "Top 5 customers"),
+                      ("customers", "All customers"), ("mapping", "Customer → analyst mapping"),
+                      ("setup", "Row classification rules"), ("uploads", "Daily uploads")]:
+        _tab(page, key)
+        page.wait_for_selector(f"text={must}", timeout=30000)
+    assert page._cl_errors == []
+
+
+def test_chart_click_drills_and_table_card_opens_grid(page, server):
+    _open_demo(page, server)
+    _tab(page, "collections")
+    card = page.locator('[data-testid="table-card"]').first
+    card.locator("[data-table]").click()
+    page.wait_for_selector('[data-testid="modal-grid"] .ag-row')
+    assert page.locator('[data-testid="modal-grid"] .ag-row').count() >= 2
+    page.keyboard.press("Escape")
+    assert page.locator(".drill-panel").count() == 0
+    # click the first bar of a ranking chart → that slice's figures
+    _tab(page, "leaders")
+    chart = page.locator(".chart-hbars").first
+    chart.wait_for()
+    box = chart.bounding_box()
+    page.mouse.click(box["x"] + 230, box["y"] + 18)
+    page.wait_for_selector(".drill-panel .drill-table")
+    assert "Total AR" in page.locator(".drill-panel").inner_text()
+    page.keyboard.press("Escape")
+
+
+def test_contest_ranks_and_switches_to_dispute(page, server):
+    _open_demo(page, server)
+    _tab(page, "analysts")
+    page.wait_for_selector('[data-testid="leaderboard"] .ag-row')
+    assert "% of portfolio collected from past due" in page.locator(".rank-note").inner_text()
+    page.click('[data-adim="dispute_analyst"]')
+    page.wait_for_selector("text=% of deductions resolved this month")
+    assert page.locator("#bl-pct").count() == 0           # no cash baseline for dispute analysts
+    page.locator(".podium").first.click()
+    page.wait_for_selector("#an-back")
+    assert page.locator(".kpi").count() >= 4
+    page.click("#an-back")
+    page.wait_for_selector('[data-testid="leaderboard"]')
+
+
+def test_day_step_filters_breakdown_and_theme(page, server):
+    _open_demo(page, server)
+    last = page.locator("#period-select").input_value()
+    page.click('[aria-label="Previous day"]')
+    page.wait_for_function(f"() => document.querySelector('#period-select').value !== '{last}'")
+    _tab(page, "breakdown")
+    page.select_option("#bd-dim", "region")
+    page.wait_for_function(f"() => {ROWS} >= 2", timeout=30000)
+    page.click('#filterbar [data-dim="region"]')
+    page.locator('#filterbar input[type=checkbox]').first.check()
+    page.wait_for_selector("#filterbar .chip.sel")
+    page.wait_for_function(f"() => {ROWS} === 1", timeout=30000)
+    page.click("#fb-clear")
+    page.click("#btn-theme")
+    assert page.evaluate("document.documentElement.getAttribute('data-theme')") == "dark"
+    page.click("#btn-theme")
+    assert page._cl_errors == []

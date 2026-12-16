@@ -33,8 +33,9 @@ def safe_datas(pkg, **kw):
         return []
 
 
-# The web UI (index.html, app.js, styles.css) ships as package data under closeloop/web.
-datas = collect_data_files("closeloop", includes=["web/*"])
+# The web UI ships as package data under closeloop/web: the React app prebuilt into web/ui (no Node
+# needed to build the exe) and the classic page (index.html, app.js, styles.css) at /classic.
+datas = collect_data_files("closeloop", includes=["web/*", "web/ui/*", "web/ui/assets/*"])
 # pywebview loads its GUI backend (EdgeChromium/WinForms on Windows, Cocoa on macOS, GTK/Qt on Linux)
 # dynamically at runtime, so its data files and backend submodules must be collected explicitly —
 # without this the frozen exe can't open its native window and silently falls back to a browser.

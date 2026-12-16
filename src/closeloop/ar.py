@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import html as _html
 import re
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -820,7 +823,7 @@ def _trend(by_day: dict[str, dict], dates: list[str], as_of: str) -> dict:
     pts = []
     for d in dates:
         dd = _as_of_date(d)
-        if lo and dd and not (lo <= dd <= end):
+        if (lo and dd and not (lo <= dd <= end)) or d not in by_day:
             continue
         t = by_day[d]
         pts.append({"date": d, "open": t["open"], "past_due": t["past_due"], "collected": t["collected"],
@@ -886,79 +889,198 @@ _EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", "timing", *_DIM_KEY
 _EMPTY_RES = pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
 
 
-def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None,
-             day_cache: dict | None = None, day_keys: dict | None = None, cache_tag=None):
-    """Parse every snapshot and derive the per-day collected/resolved detail frames.
+class LRUCache(OrderedDict):
+    """A dict that keeps at most ``maxsize`` entries, dropping the least recently used. Used for the
+    per-day parsed frames and day-on-day diffs, so memory stays flat however many months are stored."""
 
-    With ``day_cache`` (a dict the caller keeps), ``day_keys`` ({date: a key that changes when that
-    day's file is replaced}) and ``cache_tag`` (changes when the mapping or analyst map changes), each
-    day's parsed frame and each consecutive pair's day-on-day diff are reused across calls — so a new
-    upload parses one file and diffs one pair instead of redoing the whole history."""
+    def __init__(self, maxsize: int = 128):
+        super().__init__()
+        self.maxsize = maxsize
+        self._mu = threading.RLock()        # warm-up thread and request threads share these caches
+
+    def get(self, key, default=None):
+        with self._mu:
+            if key in self:
+                self.move_to_end(key)
+                return super().__getitem__(key)
+            return default
+
+    def __setitem__(self, key, value):
+        with self._mu:
+            super().__setitem__(key, value)
+            self.move_to_end(key)
+            while len(self) > self.maxsize:
+                self.popitem(last=False)
+
+
+_EMPTY_PARSED_COLS = ["key", "customer_no", "customer", "open", "cur", "past", "type", "status", "ptp",
+                      *_ROLE_DIMS, "deduction_reason", "aging_bucket", "credit_analyst", "dispute_analyst"]
+
+
+class _LazyDict(dict):
+    """dict that computes a missing key with ``fn(key)`` and keeps it."""
+
+    def __init__(self, fn):
+        super().__init__()
+        self._fn = fn
+
+    def __missing__(self, key):
+        v = self[key] = self._fn(key)
+        return v
+
+
+class _DayMap(Mapping):
+    """Read-only {day: frame} whose frames are built on first use. With a shared cache the frames live
+    there (bounded, least-recently-used out); without one they are memoised here. Only the days a view
+    touches are ever read, so months of history cost nothing until someone looks at them."""
+
+    def __init__(self, days: list[str], build, cache: dict | None = None, key=None):
+        self._days, self._set, self._build = list(days), set(days), build
+        self._cache, self._key = cache, key
+        self._memo: dict = {}
+
+    def __getitem__(self, d):
+        if d not in self._set:
+            raise KeyError(d)
+        if self._cache is not None and self._key is not None:
+            k = self._key(d)
+            if k is not None:
+                hit = self._cache.get(k)
+                if hit is None:
+                    hit = self._build(d)
+                    self._cache[k] = hit
+                return hit
+        if d not in self._memo:
+            self._memo[d] = self._build(d)
+        return self._memo[d]
+
+    def __contains__(self, d):
+        return d in self._set
+
+    def __iter__(self):
+        return iter(self._days)
+
+    def __len__(self):
+        return len(self._days)
+
+
+def recent_days(dates: list[str], as_of: str, days: int = 31) -> list[str]:
+    """The uploads a view needs around ``as_of``: the calendar month so far plus the last ``days`` days
+    (for the trend lines). Everything older stays on disk untouched."""
+    end = _as_of_date(as_of)
+    if end is None:
+        return [d for d in dates if d <= as_of]
+    lo = min(end.replace(day=1), end - timedelta(days=days - 1)).isoformat()
+    return [d for d in dates if lo <= d <= as_of]
+
+
+def _prepare(snapshots: list[tuple[str, object]], mapping: dict, analyst_map: dict | None,
+             day_cache: dict | None = None, day_keys: dict | None = None, cache_tag=None):
+    """The engine's view of the uploaded days: {day: tidy frame} and the day-on-day collected /
+    resolved diffs, built lazily — a day is read and parsed only when a view needs it.
+
+    ``snapshots`` is a list of (day, frame) or (day, zero-argument loader returning the frame). With
+    ``day_cache`` (ideally an :class:`LRUCache`), ``day_keys`` ({day: a key that changes when that
+    day's file is replaced}) and ``cache_tag`` (changes with the mapping / analyst map), parsed frames
+    and diffs are shared across calls and bounded in memory."""
     snaps = sorted(snapshots, key=lambda x: x[0])
     if not snaps:
         raise ValueError("No snapshots to report on.")
-    use_cache = day_cache is not None and day_keys is not None
-    parsed: dict[str, pd.DataFrame] = {}
+    dates = [d for d, _ in snaps]
+    source = dict(snaps)
     notes: list[str] = []
-    for d, df in snaps:
-        ck = ("parse", day_keys.get(d), cache_tag) if use_cache and day_keys.get(d) is not None else None
-        if ck is not None and ck in day_cache:
-            frame, n = day_cache[ck]
-            if frame is None:
-                if n and n[0] not in notes:
-                    notes.append(n[0])
-                continue
-            parsed[d] = frame
-            for msg in n:
-                if msg not in notes:
-                    notes.append(msg)
-            continue
+    use_cache = day_cache is not None and day_keys is not None
+
+    def raw(d: str) -> pd.DataFrame:
+        x = source[d]
+        return x() if callable(x) else x
+
+    def parse_day(d: str):
+        df = raw(d)
         try:
-            frame, n = parse_snapshot(df, mapping, analyst_map, d)
+            return parse_snapshot(df, mapping, analyst_map, d)
         except ValueError:
             # This day's export can't be valued with the shared mapping (its amount header drifted).
-            # Try to re-find the amount column just for this file; if that fails too, skip the day
-            # with a note rather than blanking the whole dashboard.
+            # Try to re-find the amount column just for this file; if that fails too, the day is
+            # skipped with a note rather than blanking the whole dashboard.
             alt = _refind_amount(df, mapping)
-            frame = None
             if alt:
                 try:
                     frame, n = parse_snapshot(df, {**mapping, "amount": alt}, analyst_map, d)
-                    n = [*n, f"{d}: read the amount from '{alt}' — its header differed from your other files."]
+                    return frame, [*n, f"{d}: read the amount from '{alt}' — its header differed from your other files."]
                 except ValueError:
-                    frame = None
-            if frame is None:
-                msg = f"{d}: skipped — couldn't find the open-item amount column in this file."
-                notes.append(msg)
-                if ck is not None:
-                    day_cache[ck] = (None, [msg])
-                continue
-        if ck is not None:
-            day_cache[ck] = (frame, list(n))
-        parsed[d] = frame
+                    pass
+            return None, [f"{d}: skipped — couldn't find the open-item amount column in this file."]
+
+    def pkey(d):
+        return ("parse", day_keys.get(d), cache_tag) if use_cache and day_keys.get(d) is not None else None
+
+    parsed_full = _DayMap(dates, parse_day, day_cache if use_cache else None, pkey)
+    empty = pd.DataFrame(columns=_EMPTY_PARSED_COLS)
+
+    def frame_of(d):
+        frame, n = parsed_full[d]
         for msg in n:
             if msg not in notes:
                 notes.append(msg)
-    if not parsed:
+        return frame
+
+    # A file that can't be valued is skipped: trailing ones drop out of the date list (the report falls
+    # back to the last readable day); one in the middle reads as empty and the diff steps over it.
+    while dates and frame_of(dates[-1]) is None:
+        dates.pop()
+    if not dates:
         raise ValueError("Map the open-amount column (e.g. 'Amount in USD') so the app can value the book.")
-    dates = sorted(parsed)
+
+    class _Parsed(_DayMap):
+        def __getitem__(self, d):
+            if d not in self._set:
+                raise KeyError(d)
+            f = frame_of(d)
+            return empty if f is None else f
+
+    parsed = _Parsed(dates, None)
     coll_types = collectible_set(mapping)
-    detail_by_day: dict[str, pd.DataFrame] = {dates[0]: _EMPTY_DETAIL}
-    resolved_by_day: dict[str, pd.DataFrame] = {dates[0]: _EMPTY_RES}
-    for i in range(1, len(dates)):
-        prev, d = dates[i - 1], dates[i]
-        pk = (("diff", day_keys.get(prev), day_keys.get(d), cache_tag)
-              if use_cache and day_keys.get(prev) is not None and day_keys.get(d) is not None else None)
-        if pk is not None and pk in day_cache:
-            detail_by_day[d], resolved_by_day[d] = day_cache[pk]
-            continue
-        cur = parsed[d]
-        detail_by_day[d] = _collected_detail(parsed[prev], _keyed_open(cur, coll_types), coll_types, d)
-        resolved_by_day[d] = _resolved_detail(parsed[prev], _keyed_open(cur[cur["type"] == "deduction"], None))
-        if pk is not None:
-            day_cache[pk] = (detail_by_day[d], resolved_by_day[d])
-    buckets = order_buckets(pd.concat([parsed[d]["aging_bucket"] for d in dates], ignore_index=True)) \
-        if any("aging_bucket" in parsed[d].columns for d in dates) else []
+    index = {d: i for i, d in enumerate(dates)}
+
+    def prev_good(d):
+        i = index[d] - 1
+        while i >= 0 and frame_of(dates[i]) is None:
+            i -= 1
+        return dates[i] if i >= 0 else None
+
+    def diff_day(d: str):
+        prev = prev_good(d)
+        if prev is None or frame_of(d) is None:
+            return _EMPTY_DETAIL, _EMPTY_RES
+        p, cur = parsed[prev], parsed[d]
+        return (_collected_detail(p, _keyed_open(cur, coll_types), coll_types, d),
+                _resolved_detail(p, _keyed_open(cur[cur["type"] == "deduction"], None)))
+
+    def dkey(d):
+        if not use_cache or index[d] == 0:
+            return None
+        prev = prev_good(d)
+        if prev is None or day_keys.get(prev) is None or day_keys.get(d) is None:
+            return None
+        return ("diff", day_keys.get(prev), day_keys.get(d), cache_tag)
+
+    diffs = _DayMap(dates, diff_day, day_cache if use_cache else None, dkey)
+
+    class _Pick(_DayMap):
+        def __init__(self, which):
+            super().__init__(dates, None)
+            self._which = which
+
+        def __getitem__(self, d):
+            if d not in self._set:
+                raise KeyError(d)
+            return diffs[d][self._which]
+
+    detail_by_day, resolved_by_day = _Pick(0), _Pick(1)
+    window = [d for d in recent_days(dates, dates[-1]) if "aging_bucket" in parsed[d].columns]
+    buckets = order_buckets(pd.concat([parsed[d]["aging_bucket"] for d in window], ignore_index=True)) \
+        if window else []
     return dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, notes
 
 
@@ -987,7 +1109,7 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
 
     # Per-day team totals for the trend (respecting filters).
     by_day: dict[str, dict] = {}
-    for d in dates:
+    for d in recent_days(dates, as_of):  # the trend shows 30 days; older history isn't read
         by_day[d] = _totals(aggregate(parsed[d], detail_by_day[d], resolved_by_day[d], dimension,
                                       coll_types, filters, None, baseline, want_buckets=True))
 
@@ -1143,7 +1265,7 @@ def analyst_report(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, ana
 
     # Daily collection split by aging bucket + attainment vs that day's target.
     daily = []
-    for d in dates:
+    for d in recent_days(dates, as_of):
         rows = aggregate(parsed[d], detail_by_day[d], resolved_by_day[d], dimension, coll_types, flt,
                          None, baseline, want_buckets=True)
         row = next((r for r in rows if r["name"] == name), None)
@@ -1741,7 +1863,8 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
     def present(dim: str) -> bool:
         return dim in parsed[as_of].columns and parsed[as_of][dim].nunique(dropna=True) > 1
 
-    tot_by_day = {d: day_totals(d) for d in dates}
+    shown = recent_days(dates, as_of)
+    tot_by_day = _LazyDict(day_totals)   # only the days a figure actually uses are totalled
     overall = {**_derive(tot_by_day[as_of]),
                **_mtd_team(_flow_rollup(det_m, res_m, "credit_analyst", None)),
                "month": as_of[:7], "mtd_days": len(mdates), "opening_day": open_day}
@@ -1788,7 +1911,7 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
         "customer_groups": full.get("customer_group", [])[:top],
         "has_customer_group": present("customer_group"),
         "ptp_items": _ptp_items(parsed[as_of], top=1000), "has_ptp": bool(mapping.get("status")),
-        "trend": [{"date": d, **_derive(tot_by_day[d])} for d in dates],
+        "trend": [{"date": d, **_derive(tot_by_day[d])} for d in shown],
         "aging": _aging(parsed[as_of], mapping, coll_types),
         "insights": ins,
     }

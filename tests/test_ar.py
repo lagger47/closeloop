@@ -561,3 +561,29 @@ def test_collections_after_an_upload_gap_are_timed_against_the_due_date():
     # without a due date the app can't tell on time from early, and says so
     no_due = ar.leadership([(d, f.drop(columns=["Net Due Date"])) for d, f in snaps], _mapping(), _analyst_map())
     assert {t["key"]: t["amount"] for t in no_due["collections"]["timing"]} == {"late": 200, "not_due": 800}
+
+
+def test_months_of_history_are_not_loaded_for_todays_view():
+    """Scalability: days older than this month and the last 30 days are never read for the report on
+    the latest day — their loaders must not be called — so months of uploads don't pile into memory."""
+    from datetime import date, timedelta
+
+    calls: list[str] = []
+    start = date(2026, 6, 1)
+    days = [(start + timedelta(days=i)).isoformat() for i in range(0, 190, 2)]   # ~6 months, every other day
+
+    def loader(d, amt):
+        def load():
+            calls.append(d)
+            return _snap([["100", "Acme", "INV1", "DR", "Overdue", "NA", "P1", amt],
+                          ["100", "Acme", f"INV-{d}", "DR", "Current", "NA", "P1", 500]])
+        return load
+
+    snaps = [(d, loader(d, 1000 - i)) for i, d in enumerate(days)]
+    rep = ar.run(snaps, _mapping(), _analyst_map())
+    assert rep["as_of"] == days[-1]
+    oldest_read = min(calls)
+    assert oldest_read >= (date.fromisoformat(days[-1]) - timedelta(days=34)).isoformat()   # window + the upload before it
+    assert len(set(calls)) < 25 and len(days) > 90
+    lead = ar.leadership(snaps, _mapping(), _analyst_map())
+    assert lead["as_of"] == days[-1] and min(calls) >= (date.fromisoformat(days[-1]) - timedelta(days=34)).isoformat()   # window + the upload before it

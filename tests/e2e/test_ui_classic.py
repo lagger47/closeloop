@@ -66,7 +66,7 @@ def page(server):
 
 
 def test_full_walkthrough(page, server):
-    page.goto(server, wait_until="networkidle")
+    page.goto(server + "/classic", wait_until="networkidle")
     page.click("#btn-demo")
     page.wait_for_selector(".kpi-value", timeout=20000)
 

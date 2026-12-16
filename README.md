@@ -80,6 +80,29 @@ pytest -m e2e           # browser walkthrough (needs Playwright + Chromium)
 ruff check .
 ```
 
+### The web app (React)
+
+The interface is a React + TypeScript app in `frontend/` (Vite, Tailwind CSS, Apache ECharts for charts,
+AG Grid Community for tables). It is **built into the Python package** (`src/closeloop/web/ui`) and that
+build is committed, so running CloseLoop, `pip install` and the desktop exe need no Node.js — everything is
+bundled locally and works offline. Only rebuild it when you change the UI:
+
+```bash
+cd frontend
+npm install
+npm run dev      # live-reload UI on :5173, proxied to a backend on :8765 (closeloop serve --port 8765)
+npm run build    # type-check + write the production build into src/closeloop/web/ui
+```
+
+The previous single-file UI is still served at `/classic`.
+
+### Months of history
+
+Each view reads only the days it shows — the current month plus the last 30 days — and parsed days sit in a
+bounded cache, so memory stays flat as uploads accumulate. Measured on 130 daily uploads of 20,200 rows each
+(six months, 395 MB of files): about 600 MB of memory, the first report in about 24 s (9 s after a restart,
+which the start-up warm-up runs in the background), then 0.2–2 s per view.
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module layout and [docs/DEMO.md](docs/DEMO.md) for a guided tour.
 
 Everything runs locally — your data never leaves the machine. No login, no cloud, no telemetry.

@@ -29,9 +29,9 @@ logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
-PARSE_CACHE_MAX = 40          # raw parsed frames kept in memory (≈ one busy portfolio's history)
+PARSE_CACHE_MAX = 8           # raw file frames kept in memory (least recently used dropped)
 PREP_CACHE_MAX = 8            # prepared engine states (tidy frames + day-on-day diffs) per process
-DAY_CACHE_MAX = 400           # per-day parsed frames + per-pair diffs reused across rebuilds
+DAY_CACHE_MAX = 160           # per-day parsed frames + day-on-day diffs (≈ 2 workspaces' month+30d)
 RESULT_CACHE_MAX = 200        # finished JSON responses (one per view a user has opened)
 SCAN_INTERVAL = max(15, int(os.environ.get("CLOSELOOP_SCAN_SECS", "120")))   # auto-import poll period
 SEEN_MAX = 500                # bound the per-workspace "already ingested" signature set
@@ -121,9 +121,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
                   description="Daily global AR report in, management views out: AR by analyst, region, "
                               "plant, customer and more, with collections and deductions tracking.")
     app.state.store = store
-    app.state.parse_cache = {}
+    app.state.parse_cache = ar.LRUCache(PARSE_CACHE_MAX)
     app.state.prep_cache = {}
-    app.state.day_cache = {}
+    app.state.day_cache = ar.LRUCache(DAY_CACHE_MAX)
     app.state.result_cache = {}
     app.state.prep_locks = {}
     _locks_guard = threading.Lock()
@@ -203,40 +203,54 @@ def create_app(db_path: str | None = None) -> FastAPI:
             return m.group(1)
         return None
 
-    def snapshots(wid: str) -> tuple[list[tuple[str, object]], dict | None]:
-        # Parsing a 6-7 MB ERP export with pandas is the dominant cost, and build() runs on every
-        # render, filter, day-step and dimension switch. Parse each file once and cache the frame,
-        # keyed by (workspace, day, upload time) so a re-upload of a day invalidates its entry.
-        snaps: list[tuple[str, object]] = []
-        info_latest: dict | None = None
+    def load_raw(wid: str, ds: dict):
+        """One stored day's file as (frame, info), or None if it can't be read. Parsing a 6-7 MB ERP
+        export is the dominant cost, so frames are kept in a small in-memory LRU and a pickle cache on
+        disk, keyed by (workspace, day, upload time) so a re-upload of a day invalidates its entry."""
         cache = app.state.parse_cache
-        for ds in store.list_snapshot_meta(wid):           # metadata only — no file bytes per click
-            key = (wid, ds["period"], ds["uploaded_at"])
-            hit = cache.get(key)
-            if hit is None:
-                hit = disk_get(wid, ds)
-                if hit is not None:
-                    cache[key] = hit
-            if hit is None:
-                full = store.get_snapshot(wid, ds["period"])
-                if full is None:
-                    continue
-                try:
-                    df, info = builder.read_any(full["content"], ds["filename"], sheet=ds["info"].get("sheet"))
-                except IngestError:
-                    continue
-                if df.empty:
-                    continue
-                hit = (df, info)
-                cache[key] = hit
-                disk_put(wid, ds, hit)
-                if len(cache) > PARSE_CACHE_MAX:      # bound memory: drop oldest entries
-                    for stale in list(cache)[: len(cache) - PARSE_CACHE_MAX]:
-                        cache.pop(stale, None)
-            df, info = hit
-            snaps.append((ds["period"], df))
-            info_latest = info
-        return snaps, info_latest
+        key = (wid, ds["period"], ds["uploaded_at"])
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        hit = disk_get(wid, ds)
+        if hit is None:
+            full = store.get_snapshot(wid, ds["period"])
+            if full is None:
+                return None
+            try:
+                df, info = builder.read_any(full["content"], ds["filename"], sheet=ds["info"].get("sheet"))
+            except IngestError:
+                return None
+            if df.empty:
+                return None
+            hit = (df, info)
+            disk_put(wid, ds, hit)
+        cache[key] = hit
+        return hit
+
+    def snapshots(wid: str) -> tuple[list[tuple[str, object]], dict | None]:
+        """Every stored day as (day, frame-or-loader). Only the latest readable day is read now; older
+        days are zero-argument loaders the engine calls if a view needs them (this month and the last
+        30 days), so months of history don't have to fit in memory."""
+        metas = store.list_snapshot_meta(wid)           # metadata only — no file bytes per click
+        latest = None
+        while metas:
+            latest = load_raw(wid, metas[-1])
+            if latest is not None:
+                break
+            metas.pop()                                 # unreadable latest file: fall back a day
+        if not metas:
+            return [], None
+
+        def loader(ds):
+            def load():
+                hit = load_raw(wid, ds)
+                return hit[0] if hit is not None else pd.DataFrame()
+            return load
+
+        snaps: list[tuple[str, object]] = [(ds["period"], loader(ds)) for ds in metas[:-1]]
+        snaps.append((metas[-1]["period"], latest[0]))
+        return snaps, latest[1]
 
     _ROLE_KEYS = [r["key"] for r in ar.ROLES]
 
@@ -292,9 +306,6 @@ def create_app(db_path: str | None = None) -> FastAPI:
             dc = app.state.day_cache
             hit = ar._prepare(snaps, mapping, amap, day_cache=dc, day_keys=day_keys,
                               cache_tag=(_sig(mapping), _sig(amap)))
-            if len(dc) > DAY_CACHE_MAX:
-                for stale in list(dc)[: len(dc) - DAY_CACHE_MAX]:
-                    dc.pop(stale, None)
             cache[key] = hit
             if len(cache) > PREP_CACHE_MAX:
                 for stale in list(cache)[: len(cache) - PREP_CACHE_MAX]:
@@ -880,11 +891,22 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return store.audit_log(wid)
 
     # -------------------------------------------------------------- web
+    UI_DIR = WEB_DIR / "ui"           # the React app (built from frontend/, shipped prebuilt)
+
     @app.get("/", include_in_schema=False)
     def index():
+        # The React app when it is built into the package; the classic page otherwise.
+        if (UI_DIR / "index.html").is_file():
+            return FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(WEB_DIR / "index.html")
+
+    @app.get("/classic", include_in_schema=False)
+    def classic():
         return FileResponse(WEB_DIR / "index.html")
 
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+    if UI_DIR.is_dir():
+        app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
 
     # The poll loop used by the lifespan handler above (defined here so it closes over `store`
     # and `scan_workspace`; it is only ever called once the app has started).

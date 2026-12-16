@@ -31,7 +31,7 @@ closeloop-desktop = "closeloop.desktop:run"
 where = ["src"]
 
 [tool.setuptools.package-data]
-closeloop = ["web/*"]
+closeloop = ["web/*", "web/ui/*", "web/ui/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
