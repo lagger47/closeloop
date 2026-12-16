@@ -10,7 +10,6 @@ const state = {
   meta: null, workspaces: [], ws: null, report: null,
   dimension: "credit_analyst", filters: [], asOf: null, tab: "overview", topN: null,
   analystDim: "credit_analyst", analyst: null, baseline: null,
-  explore: null, exMeasure: "open", exCompare: null, exDiff: false,
   setupNotice: null,
 };
 
@@ -34,8 +33,7 @@ async function upload(path, file, extra) {
 
 /* ------------------------------------------------------------------ format */
 function curCode() {
-  return (state.report && state.report.workspace && state.report.workspace.currency)
-    || (state.explore && state.explore.currency) || "USD";
+  return (state.report && state.report.workspace && state.report.workspace.currency) || "USD";
 }
 /* money():
    • default  — whole $ with grouping ($1,234,568) for headline figures;
@@ -264,6 +262,12 @@ function attBar(p) {
 }
 
 /* ------------------------------------------------------------------ KPIs */
+/* "2026-12" -> "Dec 2026" (the calendar month the month-to-date figures cover) */
+function monthLabel(ym) {
+  if (!ym) return "Month";
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, 1)).toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+}
 function kpi(label, value, foot = "") {
   return `<div class="kpi"><div class="kpi-label">${esc(label)}</div>
     <div class="kpi-value">${value}</div><div class="kpi-foot">${foot}</div></div>`;
@@ -370,7 +374,7 @@ function openDrill(desc) {
   if (f) f.onclick = () => {
     const { column, value } = desc.focus;
     state.filters = state.filters.filter((x) => x.column !== column).concat([{ column, op: "in", value: [value] }]);
-    closeDrill(); state.tab = "breakdown"; loadReport();
+    closeDrill(); state.tab = "leaders"; loadReport();
   };
 }
 function closeDrill() { const h = $("#drill"); if (h) h.hidden = true; }
@@ -502,7 +506,7 @@ function whyCloseLoop() {
 
 /* ------------------------------------------------------------------ report shell */
 const TABS = [
-  ["overview", "Overview"], ["explore", "Explore"], ["analysts", "Analysts"], ["breakdown", "Breakdown"],
+  ["overview", "Overview"], ["month", "Month trend"], ["analysts", "Analyst contest"], ["leaders", "Leaders"],
   ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
 
@@ -601,7 +605,7 @@ function panelStale(seq) { return seq !== PANEL_SEQ; }
 function renderPanel() {
   resetDrill();   // chart marks re-stamp their data-drill indices on each render
   PANEL_SEQ++;
-  const fn = { overview: panelOverview, explore: panelExplore, analysts: panelAnalysts, breakdown: panelBreakdown,
+  const fn = { overview: panelOverview, month: panelMonth, analysts: panelAnalysts, leaders: panelLeaders,
     customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
 }
@@ -770,6 +774,7 @@ function panelOverview() {
       ${kpi("Current", money(t.current))}
       ${kpi("Past due", money(t.past_due), `<span class="delta ${t.pastdue_pct > 0.2 ? "bad" : "good"}">${pct(t.pastdue_pct)}</span>`)}
       ${kpi("Collected (day)", money(t.collected), `<span class="delta-ctx">${money(t.collected_pastdue, { compact: true })} past due</span>`)}
+      ${kpi("Collected (MTD)", money(t.collected_mtd || 0), `<span class="delta-ctx">${money(t.collected_pastdue_mtd || 0, { compact: true })} past due · ${esc(monthLabel(t.month))} to date</span>`)}
       ${kpi("Baseline target", money(t.target), t.attainment != null ? `<span class="delta ${t.attainment >= 1 ? "good" : "bad"}">${pct(t.attainment)} attained</span>` : "")}
       ${kpi("Deductions open", money(t.deductions), `<span class="delta-ctx">${money(t.deductions_resolved, { compact: true })} resolved today</span>`)}
       ${r.has_ptp ? kpi("Promised to pay", money(t.ptp), `<span class="delta-ctx">${num(t.ptp_accounts)} account${t.ptp_accounts === 1 ? "" : "s"} committed</span>`) : ""}
@@ -810,7 +815,7 @@ function panelOverview() {
     </div>`;
   fetchDim("region").then((rows) => { const el = $("#ov-region"); if (el) el.innerHTML = hbars(rows, { top: 6, drill: (row) => dimDrill(row, "region") }); });
   fetchDim("bu").then((rows) => { const el = $("#ov-bu"); if (el) el.innerHTML = hbars(rows, { top: 6, color: C_COLLECT, drill: (row) => dimDrill(row, "bu") }); });
-  $$("[data-dim]", panel).forEach((a) => a.onclick = () => { state.dimension = a.dataset.dim; state.tab = "breakdown"; renderReport(); });
+  $$("[data-dim]", panel).forEach((a) => a.onclick = () => { state.dimension = a.dataset.dim; state.tab = "leaders"; renderReport(); });
   $$("[data-tab]", panel).forEach((a) => a.onclick = () => { state.tab = a.dataset.tab; renderReport(); });
 }
 
@@ -824,9 +829,12 @@ async function fetchDim(dim) {
 
 const METRICS = [
   ["open", "Total AR", money], ["current", "Current", money], ["past_due", "Past due", money],
-  ["pastdue_pct", "Past due %", pct], ["collected", "Collected", money],
-  ["collected_pastdue", "Collected (past due)", money], ["deductions", "Deductions open", money],
-  ["deductions_resolved", "Deductions resolved", money], ["credits", "Credit memos", money],
+  ["pastdue_pct", "Past due %", pct], ["collected", "Collected (day)", money],
+  ["collected_pastdue", "Collected past due (day)", money],
+  ["collected_mtd", "Collected (MTD)", money], ["collected_pastdue_mtd", "Collected past due (MTD)", money],
+  ["deductions", "Deductions open", money],
+  ["deductions_resolved", "Deductions resolved", money], ["deductions_resolved_mtd", "Deductions resolved (MTD)", money],
+  ["credits", "Credit memos", money],
   ["ptp", "Promised to pay", money], ["accounts", "Open items", num], ["customers", "Customers", num],
 ];
 
@@ -839,155 +847,137 @@ function metricTable(rows, { sortKey = "open" } = {}) {
   return `<div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-/* ------------------------------------------------------------------ explore (a chart for every aspect + day-over-day comparison) */
-function exSig() { return JSON.stringify([state.ws.id, state.asOf, state.exCompare, state.filters]); }
-function exMeasureMeta(key) {
-  return (state.explore.measures || []).find((m) => m.key === key) || { key, label: key, money: true };
+/* ------------------------------------------------------------------ month trend + leaders
+   Both pages read the leader pack (/leaders), the same data the downloads carry, so the screen and
+   the export always agree. Changes are shown against the last uploaded day and against the first
+   uploaded day of the month. */
+async function fetchLeaders() {
+  const params = new URLSearchParams();
+  if (state.asOf) params.set("as_of", state.asOf);
+  return getJSON(`/api/workspaces/${state.ws.id}/leaders?${params}`);
 }
-async function panelExplore() {
+/* a change in money, signed; "—" when there is no earlier day to compare with */
+function signed(v) {
+  if (v == null || Number.isNaN(v)) return `<span class="delta-ctx">—</span>`;
+  const txt = (v > 0 ? "+" : v < 0 ? "−" : "") + money(Math.abs(v), { compact: true });
+  return `<span class="delta-ctx">${txt}</span>`;
+}
+
+async function panelMonth() {
   const seq = PANEL_SEQ;
   const panel = $("#panel");
-  if (state.exCompare && state.exCompare === state.asOf) state.exCompare = null;
-  if (!state.explore || state.explore._sig !== exSig()) {
-    panel.innerHTML = `<div class="ex-loading muted">Building every-aspect view…</div>`;
-    const params = new URLSearchParams();
-    if (state.asOf) params.set("as_of", state.asOf);
-    if (state.exCompare) params.set("compare", state.exCompare);
-    if (state.filters.length) params.set("filters", JSON.stringify(state.filters));
-    try {
-      const data = await getJSON(`/api/workspaces/${state.ws.id}/explore?${params}`);
-      if (panelStale(seq)) return;   // user switched tabs while this was loading
-      state.explore = data;
-      state.explore._sig = exSig();
-    } catch (e) { if (!panelStale(seq)) panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
-    if (!(state.explore.measures || []).some((m) => m.key === state.exMeasure)) state.exMeasure = "open";
-  }
-  renderExplore();
-}
-
-function renderExplore() {
-  const x = state.explore, panel = $("#panel");
-  const meta = exMeasureMeta(state.exMeasure);
-  const fmt = meta.pct ? ((v) => pct(v)) : money;
-  const cmp = x.compare, canDiff = cmp && !meta.pct;
-  const diff = state.exDiff && canDiff;
-  const tp = x.trend.points, cmpPt = cmp ? tp.find((p) => p.date === cmp) : null, nowPt = tp.find((p) => p.date === x.as_of);
-
-  // measure chips
-  const chips = (x.measures || []).map((m) =>
-    `<button class="seg-b" data-m="${m.key}" aria-pressed="${m.key === state.exMeasure}">${esc(m.label)}</button>`).join("");
-  // compare selector
-  const cmpOpts = [`<option value="">No comparison</option>`].concat(
-    x.periods.filter((p) => p !== x.as_of).map((p) =>
-      `<option value="${p}"${p === cmp ? " selected" : ""}>${esc(x.period_labels[p] || p)}</option>`)).join("");
-
-  // KPI strip with movement vs the compare day
-  const t = x.team;
-  const d = (key) => (cmpPt ? delta(nowPt ? nowPt[key] : null, cmpPt[key]) : "");
-  const kpis = `<div class="kpis">
-    ${kpi("Total AR", money(t.open), `${d("open")}${cmp ? `<span class="delta-ctx">vs ${esc(cmp)}</span>` : ""}`)}
-    ${kpi("Past due", money(t.past_due), `<span class="delta ${t.pastdue_pct > 0.2 ? "bad" : "good"}">${pct(t.pastdue_pct)}</span>`)}
-    ${kpi("Collected (day)", money(t.collected), d("collected"))}
-    ${kpi("Deductions resolved", money(t.deductions_resolved), d("deductions_resolved"))}</div>`;
-
-  const banner = cmp
-    ? `<div class="ex-compare-note">${diff ? "Movement" : "Levels"} — <b>${esc(x.as_of)}</b> vs <b>${esc(cmp)}</b>.
-        ${canDiff ? `<button class="link-btn" id="ex-diff">${diff ? "Show levels" : "Show the change ›"}</button>` : ""}</div>`
-    : `<div class="ex-compare-note muted">Pick a day to compare against and every chart shows the day-over-day movement — the view a static BI extract of the same snapshots can't give you.</div>`;
-
-  // one card per dimension
-  const cards = (x.dimensions || []).map((b) => {
-    const mk = state.exMeasure;
-    let chart;
-    if (diff) {
-      const rows = b.rows.map((r) => ({ name: r.name, delta: (r[mk] || 0) - ((r.prev || {})[mk] || 0) }))
-        .filter((r) => Math.abs(r.delta) > 0.004).sort((a, c) => Math.abs(c.delta) - Math.abs(a.delta));
-      chart = divBars(rows, { value: "delta", fmt, goodDown: !!meta.good_down, top: 10 });
-    } else {
-      const rows = b.rows.slice().sort((a, c) => (c[mk] || 0) - (a[mk] || 0));
-      // a plain ranking is one hue; red only for genuine risk measures, green for collections
-      const color = (mk === "collected" || mk === "deductions_resolved") ? C_COLLECT
-        : (mk === "past_due" || mk === "deductions") ? C_PASTDUE : C_AR;
-      chart = meta.pct ? pctBars(rows, mk) : hbars(rows, { value: mk, fmt, color, top: 10, drill: (row) => dimDrill(row, b.key) });
-    }
-    const totalTxt = meta.pct ? pct(b.total.attainment) : money(b.total[mk] || 0, { compact: true });
-    return `<div class="ex-card"><div class="ex-card-head">
-        <h3>${esc(b.label)}</h3>
-        <span class="ex-total">${b.groups} ${b.groups === 1 ? "group" : "groups"} · ${totalTxt}</span>
-        <button class="link-btn ex-open" data-dim="${b.key}">Break down ›</button></div>
-      ${chart}</div>`;
-  }).join("");
-
-  panel.innerHTML = `
-    <div class="ex-toolbar">
-      <div class="seg ex-measures">${chips}</div>
-      <label class="field inline"><span>Compare to</span><select id="ex-cmp">${cmpOpts}</select></label>
-    </div>
-    ${banner}
-    ${kpis}
-    <div class="ex-grid">${cards}</div>`;
-
-  $$("[data-m]", panel).forEach((b) => b.onclick = () => { state.exMeasure = b.dataset.m; renderExplore(); });
-  $("#ex-cmp", panel).onchange = (e) => { state.exCompare = e.target.value || null; state.exDiff = !!e.target.value && state.exDiff; panelExplore(); };
-  const dbtn = $("#ex-diff", panel); if (dbtn) dbtn.onclick = () => { state.exDiff = !state.exDiff; renderExplore(); };
-  $$(".ex-open", panel).forEach((b) => b.onclick = () => { state.dimension = b.dataset.dim; state.tab = "breakdown"; renderReport(); });
-}
-
-/* horizontal bars for a 0..n ratio (attainment), coloured by the same thresholds as the ring */
-function pctBars(rows, key, { top = 10 } = {}) {
-  const data = rows.filter((r) => r[key] != null).slice(0, top);
-  if (!data.length) return `<p class="muted">No target set.</p>`;
-  const w = 760, rowH = 30, labelW = 150, gap = 70, barW = w - labelW - gap, h = data.length * rowH + 6;
-  let svg = `<svg viewBox="0 0 ${w} ${h}" role="img" preserveAspectRatio="xMidYMid meet">`;
-  data.forEach((r, i) => {
-    const y = i * rowH + 4, v = Math.max(0, r[key] || 0), bw = Math.min(1, v) * barW;
-    const col = v >= 1 ? "var(--good)" : v >= 0.7 ? "#e08a00" : "var(--bad)";
-    svg += `<text class="bl" x="0" y="${y + 19}">${esc(String(r.name).slice(0, 22))}</text>`;
-    svg += `<rect x="${labelW}" y="${y + 7}" width="${barW}" height="14" rx="4" fill="var(--grid)"/>`;
-    svg += `<rect class="hb" x="${labelW}" y="${y + 7}" width="${Math.max(2, bw).toFixed(1)}" height="14" rx="4" fill="${col}"><title>${esc(r.name)}: ${esc(pct(v))}</title></rect>`;
-    svg += `<text class="lbl" x="${labelW + barW + 8}" y="${y + 19}">${esc(pct(v))}</text>`;
-  });
-  return `<div class="hchart">${svg}</svg></div>`;
-}
-
-function panelBreakdown() {
-  const r = state.report, panel = $("#panel");
-  const dims = state.meta.dimensions.map((d) =>
-    `<label><input type="radio" name="dim" value="${d.key}"${d.key === state.dimension ? " checked" : ""}><span>${esc(d.label)}</span></label>`).join("");
-  const topSel = [["", "All"], ["5", "Top 5"], ["10", "Top 10"], ["20", "Top 20"]].map(([v, l]) =>
-    `<option value="${v}"${String(state.topN || "") === v ? " selected" : ""}>${l}</option>`).join("");
+  panel.innerHTML = `<p class="muted">Loading the month…</p>`;
+  let L;
+  try { L = await fetchLeaders(); }
+  catch (e) { if (panelStale(seq)) return; panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  if (panelStale(seq)) return;
+  state.leaderCache = L;
+  const m = L.month || {}, days = m.days || [], c = m.compare || {};
+  const cur = c.open ? c.open.value : 0;
+  const curDay = days[days.length - 1] || {};
+  const head = `<th class="l">Date</th><th>Total AR</th><th>vs last day</th><th>vs month start</th>
+    <th>Past due</th><th>Collected (day)</th><th>vs last day</th><th>vs month start</th>
+    <th>Collected (MTD)</th><th>Collected past due (MTD)</th><th>Deductions resolved (MTD)</th>`;
+  const body = days.slice().reverse().map((d) => `<tr>
+    <td class="l strong">${esc((L.period_labels && L.period_labels[d.date]) || d.date)}</td>
+    <td>${money(d.open)}</td><td>${signed(d.open_vs_prior)}</td><td>${signed(d.open_vs_start)}</td>
+    <td>${money(d.past_due)}</td><td>${money(d.collected)}</td><td>${signed(d.collected_vs_prior)}</td>
+    <td>${signed(d.collected_vs_start)}</td><td class="strong">${money(d.collected_mtd)}</td>
+    <td>${money(d.collected_pastdue_mtd)}</td><td>${money(d.deductions_resolved_mtd)}</td></tr>`).join("");
   panel.innerHTML = `
     <div class="setup-row" style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
-      <div class="chip-pick" id="dim-pick">${dims}</div>
-      <label class="field inline"><span>Show</span><select id="topn">${topSel}</select></label>
+      <div class="sub">${esc(monthLabel(m.month))} so far · <b>${num(m.days_uploaded || 0)}</b> day(s) uploaded, first upload ${esc(m.first_day || "—")}</div>
+      <a class="link-btn" id="mo-export">Export this month ›</a>
     </div>
-    <div class="card"><div class="card-head"><h3>${esc(dimLabel(state.dimension))} by total AR</h3>
-      <a class="link-btn" id="dl-xlsx">Export this view ›</a></div>${hbars(r.rows, { top: 14, drill: (row) => dimDrill(row, state.dimension) })}</div>
-    <div class="card" style="margin-top:16px">${metricTable(r.rows)}</div>`;
-  $$("#dim-pick input", panel).forEach((inp) => inp.onchange = () => { state.dimension = inp.value; state.topN = state.topN; loadReport(); });
-  $("#topn", panel).onchange = (e) => { state.topN = e.target.value || null; loadReport(); };
-  $("#dl-xlsx", panel).onclick = () => exportXlsx();
-  $$("#panel [data-sort]").forEach((th) => th.onclick = () => {
-    panel.querySelector(".card:last-child").innerHTML = metricTable(r.rows, { sortKey: th.dataset.sort });
-    $$("#panel [data-sort]").forEach((t) => t.onclick = th.onclick); // rebind
-    bindSort(r.rows);
-  });
-  bindSort(r.rows);
+    <div class="kpis">
+      ${kpi("Days uploaded", num(m.days_uploaded || 0), `<span class="delta-ctx">${esc(monthLabel(m.month))}</span>`)}
+      ${kpi("Total AR", money(cur), `<span class="delta-ctx">${signed(c.open ? c.open.vs_prior : null)} vs last day · ${signed(c.open ? c.open.vs_start : null)} vs month start</span>`)}
+      ${kpi("Past due", money(curDay.past_due || 0), `<span class="delta-ctx">${signed(curDay.past_due_vs_prior)} vs last day · ${signed(curDay.past_due_vs_start)} vs month start</span>`)}
+      ${kpi("Collected (MTD)", money(c.collected_mtd ? c.collected_mtd.value : 0), `<span class="delta-ctx">${money(c.collected_pastdue_mtd ? c.collected_pastdue_mtd.value : 0, { compact: true })} past due</span>`)}
+      ${kpi("Collected (day)", money(curDay.collected || 0), `<span class="delta-ctx">${signed(curDay.collected_vs_prior)} vs last day · ${signed(curDay.collected_vs_start)} vs month start</span>`)}
+      ${kpi("Deductions resolved (MTD)", money(curDay.deductions_resolved_mtd || 0))}
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-head"><h3>Total AR &amp; past due by day</h3></div>
+        ${lineChart(days, [{ key: "open", label: "Total AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }], { drill: (p, i) => dayDrill(p, i, days) })}</div>
+      <div class="card"><div class="card-head"><h3>Collected by day and month-to-date</h3></div>
+        ${lineChart(days, [{ key: "collected_mtd", label: "Collected (MTD)", color: C_COLLECT }, { key: "collected", label: "Collected (day)", color: C_AR }], { drill: (p, i) => dayDrill(p, i, days) })}</div>
+    </div>
+    <div class="card"><div class="card-head"><div><h3>Day by day</h3>
+      <p class="sub">Each day against the day before, and against the first day of the month.</p></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+  $("#mo-export", panel).onclick = () => exportXlsx();
 }
-function bindSort(rows) {
-  $$("#panel [data-sort]").forEach((th) => th.onclick = () => {
-    const card = $("#panel .card:last-child");
-    card.innerHTML = metricTable(rows, { sortKey: th.dataset.sort });
-    bindSort(rows);
-  });
+
+/* one leader table: every breakdown with the day, the change versus the last day and versus the month start,
+   and the month-to-date collections */
+function leaderTable(rows, label) {
+  const head = `<th class="l">${esc(label)}</th><th>Total AR</th><th>vs last day</th><th>vs month start</th>
+    <th>Past due</th><th>Collected (day)</th><th>vs last day</th><th>vs month start</th>
+    <th>Collected (MTD)</th><th>Collected past due (MTD)</th><th>Deductions resolved (MTD)</th>`;
+  const body = rows.map((r) => `<tr>
+    <td class="l strong">${esc(r.name)}</td><td>${money(r.open)}</td><td>${signed(r.open_vs_prior)}</td><td>${signed(r.open_vs_start)}</td>
+    <td>${money(r.past_due)}</td><td>${money(r.collected)}</td><td>${signed(r.collected_vs_prior)}</td><td>${signed(r.collected_vs_start)}</td>
+    <td class="strong">${money(r.collected_mtd || 0)}</td><td>${money(r.collected_pastdue_mtd || 0)}</td><td>${money(r.deductions_resolved_mtd || 0)}</td></tr>`).join("");
+  return `<div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function reasonTable(rows, cols) {
+  const head = cols.map(([, l, k]) => `<th class="${k === "text" ? "l" : ""}">${esc(l)}</th>`).join("");
+  const body = rows.map((r) => `<tr>${cols.map(([key, , k]) => k === "text"
+    ? `<td class="l strong">${esc(r[key])}</td>` : `<td>${money(r[key] || 0)}</td>`).join("")}</tr>`).join("");
+  return `<div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+async function panelLeaders() {
+  const seq = PANEL_SEQ;
+  const panel = $("#panel");
+  panel.innerHTML = `<p class="muted">Loading the leaders…</p>`;
+  let L;
+  try { L = await fetchLeaders(); }
+  catch (e) { if (panelStale(seq)) return; panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  if (panelStale(seq)) return;
+  state.leaderCache = L;
+  const section = (title, sub, rows, value, dim) => !rows || !rows.length ? "" : `
+    <div class="sect-label">${esc(title)}</div>
+    <div class="grid-2">
+      <div class="card"><div class="card-head"><h3>${esc(title)} · collected month to date</h3></div>
+        ${hbars(rows, { value: "collected_mtd", top: 12, color: C_COLLECT, drill: (row) => dimDrill(row, dim) })}</div>
+      <div class="card"><div class="card-head"><h3>${esc(title)} · total AR</h3></div>
+        ${hbars(rows, { value: "open", top: 12, drill: (row) => dimDrill(row, dim) })}</div>
+    </div>
+    <div class="card">${leaderTable(rows, sub)}</div>`;
+  const reasons = L.has_reason ? `
+    <div class="sect-label">Deductions resolved by reason</div>
+    <div class="card"><div class="card-head"><h3>By reason code</h3></div>
+      ${reasonTable(L.reasons || [], [["deduction_reason", "Deduction reason", "text"], ["resolved", "Resolved (day)", "money"], ["resolved_mtd", "Resolved (MTD)", "money"]])}</div>
+    <div class="card"><div class="card-head"><h3>By dispute analyst and reason</h3></div>
+      ${reasonTable(L.dispute_reasons || [], [["dispute_analyst", "Dispute analyst", "text"], ["deduction_reason", "Deduction reason", "text"], ["resolved", "Resolved (day)", "money"], ["resolved_mtd", "Resolved (MTD)", "money"]])}</div>` : "";
+  panel.innerHTML = `
+    <div class="setup-row" style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+      <div class="sub">Who is performing how, as of <b>${esc((L.period_labels && L.period_labels[L.as_of]) || L.as_of)}</b> · month to date in ${esc(monthLabel((L.team || {}).month || (L.as_of || "").slice(0, 7)))}</div>
+      <a class="link-btn" id="ld-export">Export all leader tables ›</a>
+    </div>
+    <div class="sect-label">Top 5 customers</div>
+    <div class="card">${leaderTable(L.top_customers || [], "Customer")}</div>
+    ${section("Region", "Region", L.regions, "open", "region")}
+    ${section("Country", "Country", L.countries, "open", "country")}
+    ${section("Credit analyst", "Credit analyst", L.credit_analysts, "open", "credit_analyst")}
+    ${section("Dispute analyst", "Dispute analyst", L.dispute_analysts, "open", "dispute_analyst")}
+    ${section("Plant", "Plant", L.plants, "open", "plant")}
+    ${reasons}`;
+  $("#ld-export", panel).onclick = () => exportXlsx();
 }
 
 function panelCustomers() {
   const r = state.report, panel = $("#panel");
   const rows = r.customers || [];
-  const head = `<th class="l">Customer</th><th>Total AR</th><th>Past due</th><th>Past due %</th><th>Collected</th><th>Deductions</th><th>Open items</th>`;
+  const mon = monthLabel((r.team && r.team.month) || (r.as_of || "").slice(0, 7));
+  const head = `<th class="l">Customer</th><th>Total AR</th><th>Past due</th><th>Past due %</th><th>Collected (day)</th>
+    <th>Collected (MTD ${esc(mon)})</th><th>Collected past due (MTD)</th><th>Deductions</th><th>Open items</th>`;
   const body = rows.map((c) => `<tr><td class="l">${esc(c.name)}</td><td>${money(c.open)}</td><td>${money(c.past_due)}</td>
-    <td>${c.pastdue_pct == null ? "—" : pct(c.pastdue_pct)}</td><td>${money(c.collected)}</td><td>${money(c.deductions)}</td><td>${num(c.accounts)}</td></tr>`).join("");
+    <td>${c.pastdue_pct == null ? "—" : pct(c.pastdue_pct)}</td><td>${money(c.collected)}</td>
+    <td class="strong">${money(c.collected_mtd || 0)}</td><td>${money(c.collected_pastdue_mtd || 0)}</td>
+    <td>${money(c.deductions)}</td><td>${num(c.accounts)}</td></tr>`).join("");
   panel.innerHTML = `
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>Top customers by AR</h3></div>${hbars(rows, { top: 10, drill: (row) => dimDrill(row, "customer") })}</div>
@@ -1060,13 +1050,19 @@ async function panelAnalysts() {
       <div class="muted">${money(r.collected, { compact: true })} vs ${money(r.target, { compact: true })} target</div>
       <div class="muted">${money(r.open, { compact: true })} book</div></button>`).join("");
 
+  const mon = monthLabel((rep.team && rep.team.month) || (rep.as_of || "").slice(0, 7));
+  const showPtp = !!rep.has_ptp && state.analystDim === "credit_analyst";
   const head = `<th class="l">#</th><th class="l">${esc(dimLbl)}</th><th>Collectible AR</th><th>Past due</th>
-    <th>Baseline target</th><th>Collected (day)</th><th class="l">Attainment</th><th>Resolved</th>`;
+    <th>Baseline target</th><th>Collected (day)</th><th>Collected past due (day)</th>
+    <th>Collected (MTD ${esc(mon)})</th><th>Collected past due (MTD)</th>
+    <th class="l">Attainment</th><th>Resolved</th>${showPtp ? `<th>Set to pay</th>` : ""}`;
   const body = rows.map((r, i) => `<tr data-open="${esc(r.name)}">
     <td class="l">${i + 1}</td><td class="l strong">${esc(r.name)}${(base.overrides || {})[r.name] != null ? ` <span class="tag">custom</span>` : ""}</td>
     <td>${money(r.open)}</td><td>${money(r.past_due)} <small class="muted">${r.pastdue_pct == null ? "" : pct(r.pastdue_pct)}</small></td>
-    <td>${money(r.target)}</td><td class="strong">${money(r.collected)}</td>
-    <td class="l">${r.attainment == null ? "—" : attBar(r.attainment)}</td><td>${money(r.deductions_resolved)}</td></tr>`).join("");
+    <td>${money(r.target)}</td><td class="strong">${money(r.collected)}</td><td>${money(r.collected_pastdue)}</td>
+    <td class="strong">${money(r.collected_mtd || 0)}</td><td>${money(r.collected_pastdue_mtd || 0)}</td>
+    <td class="l">${r.attainment == null ? "—" : attBar(r.attainment)}</td><td>${money(r.deductions_resolved)}</td>
+    ${showPtp ? `<td>${money(r.ptp || 0)} <small class="muted">${num(r.ptp_accounts || 0)} acct${(r.ptp_accounts || 0) === 1 ? "" : "s"}</small></td>` : ""}</tr>`).join("");
 
   panel.innerHTML = `
     <div class="an-top">

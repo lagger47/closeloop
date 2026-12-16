@@ -373,3 +373,21 @@ def test_auto_import_config_survives_runtime_state(demo_ws, client, tmp_path):
     client.put(f"/api/workspaces/{wid}/auto-import", json={"enabled": False})
     cfg = client.put(f"/api/workspaces/{wid}/auto-import", json={"enabled": True}).json()
     assert cfg["ingested"] == 1
+
+
+def test_leaders_endpoint_carries_month_trend_regions_top5_and_deltas(demo_ws, client):
+    wid = demo_ws["id"]
+    lead = client.get(f"/api/workspaces/{wid}/leaders").json()
+    month = lead["month"]
+    assert month["days_uploaded"] >= 2 and len(month["days"]) == month["days_uploaded"]
+    assert month["days"][0]["date"] == month["first_day"]
+    assert "vs_prior" in month["compare"]["open"] and "vs_start" in month["compare"]["open"]
+    assert len(lead["top_customers"]) == 5
+    assert lead["has_region"] and lead["regions"]
+    assert all("open_vs_start" in r and "collected_mtd" in r for r in lead["credit_analysts"])
+    assert lead["overall"]["collected_mtd"] >= lead["overall"]["collected"] > 0
+    # the three exports carry the same pack
+    html = client.get(f"/api/workspaces/{wid}/export.html").text
+    assert "Month trend" in html and "By region" in html and "Top 5 customers" in html
+    book = client.get(f"/api/workspaces/{wid}/export.xlsx")
+    assert book.status_code == 200 and len(book.content) > 1000

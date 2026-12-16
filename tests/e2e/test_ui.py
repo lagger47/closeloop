@@ -89,12 +89,14 @@ def test_full_walkthrough(page, server):
     page.keyboard.press("Escape")
     page.wait_for_selector("#drill:not([hidden])", state="detached")
 
-    # Breakdown: switch dimension to region
-    page.click('#tabs button[data-tab="breakdown"]')
-    page.wait_for_selector("#dim-pick")
-    page.check('#dim-pick input[value="region"]', force=True)
-    page.wait_for_selector(".data-table")
-    assert page.locator(".data-table tbody tr").count() >= 2
+    # Leaders: region / country / analyst / plant tables, each with the day, vs-last-day, vs-month-start
+    # and month-to-date figures, plus the top-5 customers
+    page.click('#tabs button[data-tab="leaders"]')
+    page.wait_for_selector("#ld-export")
+    assert page.locator("#panel .sect-label", has_text="Top 5 customers").count() == 1
+    assert page.locator("#panel .card table tbody tr").count() >= 2
+    assert page.locator("#panel th", has_text="Collected (MTD)").count() >= 1
+    assert page.locator("#panel th", has_text="vs month start").count() >= 1
 
     # Filter to one region narrows the book
     page.click('#tabs button[data-tab="overview"]')
@@ -109,17 +111,12 @@ def test_full_walkthrough(page, server):
     page.click("#fb-clear")
     page.wait_for_selector("#filterbar .chip.sel", state="detached")
 
-    # Explore: a chart for every dimension + day-over-day comparison
-    page.click('#tabs button[data-tab="explore"]')
-    page.wait_for_selector(".ex-grid .ex-card")
-    assert page.locator(".ex-grid .ex-card").count() >= 5          # one card per varying dimension
-    assert page.locator(".ex-card .hchart svg").count() >= 5
-    page.locator('.ex-measures [data-m="collected"]').click(force=True)   # switch measure (client-side)
-    page.wait_for_selector(".ex-card .hchart svg")
-    page.select_option("#ex-cmp", index=1)                         # pick a compare day → day-over-day
-    page.wait_for_selector("#ex-diff", timeout=15000)
-    page.locator("#ex-diff").click(force=True)                     # show the movement (diverging) view
-    page.wait_for_selector(".ex-card .hchart svg")
+    # Month trend: every uploaded day of the month, changes vs last day and vs month start
+    page.click('#tabs button[data-tab="month"]')
+    page.wait_for_selector("#mo-export")
+    assert page.locator("#panel .hchart svg").count() >= 2
+    assert page.locator("#panel .card table tbody tr").count() >= 2
+    assert page.locator("#panel th", has_text="vs month start").count() >= 1
 
     # Customers drill-down
     page.click('#tabs button[data-tab="customers"]')
@@ -152,12 +149,12 @@ def test_full_walkthrough(page, server):
     page.wait_for_selector(".data-table tbody tr")
 
     # Regression: a fast switch between two async panels must not leave the slower one's
-    # late render under the newly-selected tab (explore's fetch resolving after analysts rendered).
-    page.click('#tabs button[data-tab="explore"]')
-    page.click('#tabs button[data-tab="analysts"]')   # switch before explore finishes loading
+    # late render under the newly-selected tab (the month page's fetch resolving after analysts rendered).
+    page.click('#tabs button[data-tab="month"]')
+    page.click('#tabs button[data-tab="analysts"]')   # switch before the month page finishes loading
     page.wait_for_selector(".podium")                 # analysts content wins
-    page.wait_for_timeout(1500)                       # let the stale explore fetch resolve
-    assert page.locator("#panel .ex-toolbar").count() == 0, "stale Explore render clobbered Analysts"
+    page.wait_for_timeout(1500)                       # let the stale month fetch resolve
+    assert page.locator("#mo-export").count() == 0, "stale Month render clobbered Analysts"
     assert page.locator('#tabs button[data-tab="analysts"][aria-selected="true"]').count() == 1
 
     # Home / portfolio

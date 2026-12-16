@@ -649,6 +649,16 @@ def create_app(db_path: str | None = None) -> FastAPI:
                                      "Check the column mapping under Columns & rules.") from exc
         return ws, rep
 
+    @app.get("/api/workspaces/{wid}/leaders")
+    def leaders(wid: str, as_of: str | None = None):
+        """The leader view (month trend, region/country/analyst/plant tables, top customers) as JSON —
+        the same pack the exports carry, so the page and the downloads always agree."""
+        ws, rep = leadership(wid, as_of)
+        rep["currency"] = ws["settings"].get("currency", "USD")
+        rep["period_labels"] = {p: period_label(p) for p in rep["periods"]}
+        rep["workspace_name"] = ws.get("name")
+        return rep
+
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):
         ws, rep = leadership(wid, as_of)

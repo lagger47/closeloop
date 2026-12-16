@@ -109,6 +109,8 @@ OPS = [
 ]
 _DEFAULT_TYPE = "invoice"
 _BLANK = "(unassigned)"
+# A deduction with no reason code in the report (not every deduction carries one).
+NO_REASON = "No reason given"
 
 # Each analyst's daily collection target is a fraction of their portfolio (past-due book by default),
 # so performance is judged against the size of the book they carry. Overridable per analyst.
@@ -470,6 +472,11 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
     for dim in _ROLE_DIMS:
         col = _col(df, mapping, dim)
         data[dim] = _key_text(col).replace("(blank)", _BLANK) if col is not None else pd.Series([_BLANK] * n, index=df.index)
+    # Deduction reason / category (optional column): blanks stay visible as "No reason given".
+    rc = _col(df, mapping, "reason_code")
+    reason = _key_text(rc).fillna("") if rc is not None else pd.Series([""] * n, index=df.index)
+    data["deduction_reason"] = reason.astype(str).str.strip().replace(
+        {"": NO_REASON, "nan": NO_REASON, "None": NO_REASON, "(blank)": NO_REASON, _BLANK: NO_REASON})
     ab = _col(df, mapping, "aging_bucket")
     if ab is not None:
         data["aging_bucket"] = _key_text(ab).replace("(blank)", _BLANK)
@@ -548,13 +555,15 @@ def _resolved_detail(prior: pd.DataFrame, cur_open: pd.Series) -> pd.DataFrame:
     """Per-key drop in the open-deduction book (deductions resolved), carrying every dimension."""
     ded = prior[prior["type"] == "deduction"]
     if not len(ded):
-        return pd.DataFrame(columns=["resolved", *_DIM_KEYS])
+        return pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
     firsts = ded.groupby("key").first()
     g = ded.groupby("key")["open"].apply(lambda s: s.abs().sum()).to_frame("was")
     g["now"] = cur_open.reindex(g.index).abs().fillna(0.0) if len(cur_open) else 0.0
     g["resolved"] = (g["was"] - g["now"]).clip(lower=0.0)
     for dim in _DIM_KEYS:
         g[dim] = firsts[dim].reindex(g.index) if dim in firsts.columns else _BLANK
+    g["deduction_reason"] = (firsts["deduction_reason"].reindex(g.index)
+                             if "deduction_reason" in firsts.columns else NO_REASON)
     return g[g["resolved"] > 0.004].reset_index(drop=True)
 
 
@@ -683,6 +692,45 @@ def _totals(rows: list[dict]) -> dict:
     }
 
 
+# ---------------------------------------------------------------- month-to-date flows
+_ZERO_MTD = {"collected_mtd": 0.0, "collected_pastdue_mtd": 0.0, "deductions_resolved_mtd": 0.0}
+
+
+def _month_dates(dates: list[str], as_of: str) -> list[str]:
+    """The days in the same calendar month as ``as_of``, up to and including it."""
+    ym = as_of[:7]
+    return [d for d in dates if d[:7] == ym and d <= as_of]
+
+
+def _flow_rollup(detail_frames: list, resolved_frames: list, dimension: str,
+                 filters: list[dict] | None) -> dict[str, dict]:
+    """Sum collected / collected-from-past-due / deductions-resolved across several days' detail
+    frames, grouped by ``dimension`` — the month-to-date figures (same definitions as the day figures)."""
+    dets = [f for f in detail_frames if len(f)]
+    ress = [f for f in resolved_frames if len(f)]
+    det = _apply_filters(pd.concat(dets, ignore_index=True) if dets else _EMPTY_DETAIL, filters)
+    res = _apply_filters(pd.concat(ress, ignore_index=True) if ress else _EMPTY_RES, filters)
+    out: dict[str, dict] = {}
+    if len(det) and dimension in det.columns:
+        d = det.copy()
+        d["_cur"] = d["bucket"].map(_is_current_bucket)
+        coll = d.groupby(dimension)["collected"].sum()
+        cur = d[d["_cur"]].groupby(dimension)["collected"].sum()
+        for name, c in coll.items():
+            cc = float(cur.get(name, 0.0))
+            out[str(name)] = {"collected_mtd": float(c), "collected_pastdue_mtd": float(c) - cc,
+                              "deductions_resolved_mtd": 0.0}
+    if len(res) and dimension in res.columns:
+        r = res.groupby(dimension)["resolved"].sum()
+        for name, v in r.items():
+            out.setdefault(str(name), dict(_ZERO_MTD))["deductions_resolved_mtd"] = float(v)
+    return out
+
+
+def _mtd_team(mtd: dict[str, dict]) -> dict:
+    return {k: sum(v.get(k, 0.0) for v in mtd.values()) for k in _ZERO_MTD}
+
+
 def _aging(today: pd.DataFrame, mapping: dict, coll_types: set[str] | None) -> list[dict]:
     inv = today if coll_types is None else today[today["type"].isin(coll_types)]
     if mapping.get("aging_bucket") and "aging_bucket" in inv.columns:
@@ -767,7 +815,7 @@ def reconciliation(today: pd.DataFrame, mapping: dict) -> dict:
 
 # ---------------------------------------------------------------- the report
 _EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
-_EMPTY_RES = pd.DataFrame(columns=["resolved", *_DIM_KEYS])
+_EMPTY_RES = pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
 
 
 def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None):
@@ -846,6 +894,22 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
 
     today_f = _apply_filters(today, filters)
     customers = aggregate(today, detail, resolved, "customer", coll_types, filters, None, baseline)
+
+    # Month-to-date flows (calendar month of as_of, through as_of): summed from the day-on-day
+    # collections of each day in the month, by the same dimension, by customer, and for the team.
+    mdates = _month_dates(dates, as_of)
+    det_m = [detail_by_day[d] for d in mdates]
+    res_m = [resolved_by_day[d] for d in mdates]
+    mtd_dim = _flow_rollup(det_m, res_m, dimension, filters)
+    mtd_cust = _flow_rollup(det_m, res_m, "customer", filters)
+    for r in rows:
+        r.update(mtd_dim.get(r["name"], _ZERO_MTD))
+    for r in customers:
+        r.update(mtd_cust.get(r["name"], _ZERO_MTD))
+    team.update(_mtd_team(mtd_dim))
+    team["month"] = as_of[:7]
+    team["mtd_days"] = len(mdates)
+
     prior = dates[idx - 1] if idx > 0 else None
     ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
                           team, by_day.get(prior) if prior else None, period_label(as_of), currency,
@@ -1016,16 +1080,47 @@ _COLS_CREDIT = [
     ("rank", "#", "rank"),
     ("name", "Credit analyst", "text"), ("open", "Total AR", "money"), ("current", "Current", "money"),
     ("past_due", "Past due", "money"), ("pastdue_pct", "Past due %", "pct"),
-    ("collected", "Collected", "money"), ("collected_pastdue", "Collected (past due)", "money"),
-    ("collected_pastdue_pct", "% Collected from Past Due", "pct"), ("credits", "Credit memos", "money"),
-    ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
+    ("collected", "Collected (day)", "money"), ("collected_pastdue", "Collected past due (day)", "money"),
+    ("collected_mtd", "Collected (MTD)", "money"), ("collected_pastdue_mtd", "Collected past due (MTD)", "money"),
+    ("collected_pastdue_pct", "% Collected from Past Due", "pct"), ("ptp", "Set to pay", "money"),
+    ("credits", "Credit memos", "money"), ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
 ]
-_COLS_DISPUTE = [
-    ("rank", "#", "rank"),
-    ("name", "Dispute analyst", "text"), ("open", "Total AR", "money"), ("current", "Current", "money"),
-    ("deductions", "Deductions open", "money"), ("deductions_resolved", "Deductions resolved", "money"),
-    ("deductions_resolved_pct", "Deduction Resolved %", "pct"), ("credits", "Credit memos", "money"),
-    ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
+# The leader view: every breakdown (region, country, analyst, plant, customer) with the day figures,
+# the change versus the last day and versus the first day of the month, and the month-to-date totals.
+_COLS_LEADER = [
+    ("rank", "#", "rank"), ("name", "Name", "text"),
+    ("open", "Total AR", "money"), ("open_vs_prior", "Total AR vs last day", "money"),
+    ("open_vs_start", "Total AR vs month start", "money"),
+    ("past_due", "Past due", "money"), ("pastdue_pct", "Past due %", "pct"),
+    ("collected", "Collected (day)", "money"), ("collected_vs_prior", "Collected vs last day", "money"),
+    ("collected_vs_start", "Collected vs month start", "money"),
+    ("collected_pastdue", "Collected past due (day)", "money"),
+    ("collected_mtd", "Collected (MTD)", "money"), ("collected_pastdue_mtd", "Collected past due (MTD)", "money"),
+    ("deductions_resolved", "Deductions resolved (day)", "money"),
+    ("deductions_resolved_mtd", "Deductions resolved (MTD)", "money"),
+    ("ptp", "Set to pay", "money"), ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
+]
+# The month-trend page: one row per uploaded day of the month.
+_COLS_MONTH = [
+    ("date", "Date", "text"),
+    ("open", "Total AR", "money"), ("open_vs_prior", "Total AR vs last day", "money"),
+    ("open_vs_start", "Total AR vs month start", "money"),
+    ("past_due", "Past due", "money"), ("pastdue_pct", "Past due %", "pct"),
+    ("collected", "Collected (day)", "money"), ("collected_vs_prior", "Collected vs last day", "money"),
+    ("collected_vs_start", "Collected vs month start", "money"),
+    ("collected_pastdue", "Collected past due (day)", "money"),
+    ("collected_mtd", "Collected (MTD)", "money"), ("collected_pastdue_mtd", "Collected past due (MTD)", "money"),
+    ("deductions_resolved", "Deductions resolved (day)", "money"),
+    ("deductions_resolved_mtd", "Deductions resolved (MTD)", "money"),
+]
+# Deductions resolved by reason (the reason code on the global AR report) — overall, and per dispute analyst.
+_COLS_REASON = [
+    ("deduction_reason", "Deduction reason", "text"),
+    ("resolved", "Resolved (day)", "money"), ("resolved_mtd", "Resolved (MTD)", "money"),
+]
+_COLS_DISP_REASON = [
+    ("dispute_analyst", "Dispute analyst", "text"), ("deduction_reason", "Deduction reason", "text"),
+    ("resolved", "Resolved (day)", "money"), ("resolved_mtd", "Resolved (MTD)", "money"),
 ]
 _COLS_TREND = [
     ("date", "Date", "text"), ("open", "Total AR", "money"), ("past_due", "Past due", "money"),
@@ -1095,6 +1190,60 @@ def _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline
     return _insights.build(label, overall, overall_prior, movers, custs, currency)
 
 
+_MONTH_COMPARE_KEYS = ("open", "past_due", "pastdue_pct", "collected", "collected_pastdue",
+                       "collected_mtd", "collected_pastdue_mtd")
+_MONTH_LABELS = [("open", "Total AR"), ("past_due", "Past due"), ("pastdue_pct", "Past due %"),
+                 ("collected", "Collected (day)"), ("collected_pastdue", "Collected past due (day)"),
+                 ("collected_mtd", "Collected (MTD)"), ("collected_pastdue_mtd", "Collected past due (MTD)")]
+
+
+def _month_block(tot_by_day: dict[str, dict], mdates: list[str], as_of: str) -> dict:
+    """The month-trend page: every uploaded day of the month up to ``as_of``, with month-to-date
+    running totals, and the selected day's change versus the last uploaded day and versus the first
+    uploaded day of the month (so the trend reads both day-on-day and since month start)."""
+    days: list[dict] = []
+    cum = {"collected": 0.0, "collected_pastdue": 0.0, "deductions_resolved": 0.0}
+    for d in mdates:
+        t = tot_by_day[d]
+        for k in cum:
+            cum[k] += float(t.get(k) or 0.0)
+        days.append({"date": d, **_derive(t), "collected_mtd": cum["collected"],
+                     "collected_pastdue_mtd": cum["collected_pastdue"],
+                     "deductions_resolved_mtd": cum["deductions_resolved"]})
+    for i, row in enumerate(days):          # every day against the day before and against the first day
+        for k in _MONTH_COMPARE_KEYS:
+            row[f"{k}_vs_prior"] = (row[k] - days[i - 1][k]) if i > 0 else None
+            row[f"{k}_vs_start"] = (row[k] - days[0][k]) if i > 0 else None
+    cur = days[-1]
+    prev = days[-2] if len(days) > 1 else None
+    first = days[0] if len(days) > 1 else None
+    compare = {k: {"value": cur[k],
+                   "vs_prior": (cur[k] - prev[k]) if prev else None,
+                   "vs_start": (cur[k] - first[k]) if first else None}
+               for k in _MONTH_COMPARE_KEYS}
+    return {"month": as_of[:7], "as_of": as_of, "days_uploaded": len(days),
+            "first_day": days[0]["date"], "days": days, "compare": compare}
+
+
+def _reason_table(day_frame: pd.DataFrame, mtd_frames: list[pd.DataFrame], keys: list[str]) -> list[dict]:
+    """Deductions resolved grouped by reason (optionally within each dispute analyst): the selected day
+    and the month to date. Rows without a reason come out as ``NO_REASON``."""
+    mtd_parts = [f for f in mtd_frames if len(f) and "deduction_reason" in f.columns]
+    if not mtd_parts:
+        return []
+    mtd = pd.concat(mtd_parts, ignore_index=True).groupby(keys)["resolved"].sum().rename("resolved_mtd")
+    if len(day_frame) and "deduction_reason" in day_frame.columns:
+        day = day_frame.groupby(keys)["resolved"].sum().rename("resolved")
+    else:
+        day = pd.Series(dtype=float, name="resolved")
+    table = pd.concat([day, mtd], axis=1).fillna(0.0).reset_index()
+    rows = []
+    for _, r in table.sort_values("resolved_mtd", ascending=False).iterrows():
+        rows.append({**{k: str(r[k]) for k in keys},
+                     "resolved": float(r["resolved"]), "resolved_mtd": float(r["resolved_mtd"])})
+    return rows
+
+
 def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
                as_of: str | None = None, baseline: dict | None = None, top: int = 10,
                prepared: tuple | None = None, currency: str = "USD") -> dict:
@@ -1108,9 +1257,34 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
     idx = dates.index(as_of)
     baseline = baseline or DEFAULT_BASELINE
 
+    mdates = _month_dates(dates, as_of)
+    det_m = [detail_by_day[d] for d in mdates]
+    res_m = [resolved_by_day[d] for d in mdates]
+
+    prior = dates[idx - 1] if idx > 0 else None
+    start_day = mdates[0]
+
+    def ref_rows(d: str | None, dim: str) -> dict[str, dict]:
+        """The same breakdown computed on a reference day (last day, or the first day of the month)."""
+        if d is None:
+            return {}
+        return {str(r["name"]): r for r in aggregate(parsed[d], detail_by_day[d], resolved_by_day[d],
+                                                     dim, coll_types, None, None, baseline)}
+
     def by(dim: str, limit: int | None = None) -> list[dict]:
-        rows = [_derive(r) for r in aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
-                                              dim, coll_types, None, None, baseline, want_buckets=True)]
+        mtd = _flow_rollup(det_m, res_m, dim, None)
+        p_rows = ref_rows(prior, dim)
+        s_rows = ref_rows(start_day if start_day != as_of else None, dim)
+        rows = []
+        for r in aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
+                           dim, coll_types, None, None, baseline, want_buckets=True):
+            row = {**_derive(r), **mtd.get(str(r["name"]), _ZERO_MTD)}
+            pr, sr = p_rows.get(str(r["name"])), s_rows.get(str(r["name"]))
+            for k in ("open", "past_due", "collected"):
+                # change vs the last day, and vs the first day of the month (None when there is no such day)
+                row[f"{k}_vs_prior"] = (row[k] - (pr[k] if pr else 0.0)) if prior else None
+                row[f"{k}_vs_start"] = (row[k] - (sr[k] if sr else 0.0)) if start_day != as_of else None
+            rows.append(row)
         return rows[:limit] if limit else rows
 
     def day_totals(d: str) -> dict:
@@ -1121,8 +1295,9 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
         return dim in parsed[as_of].columns and parsed[as_of][dim].nunique(dropna=True) > 1
 
     tot_by_day = {d: day_totals(d) for d in dates}
-    prior = dates[idx - 1] if idx > 0 else None
-    overall = _derive(tot_by_day[as_of])
+    overall = {**_derive(tot_by_day[as_of]),
+               **_mtd_team(_flow_rollup(det_m, res_m, "credit_analyst", None)),
+               "month": as_of[:7], "mtd_days": len(mdates)}
     overall_prior = _derive(tot_by_day[prior]) if prior else None
     customers_all = by("customer")
     ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
@@ -1130,12 +1305,21 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
     return {
         "as_of": as_of, "prior": prior, "periods": dates, "notes": notes, "buckets": buckets,
         "overall": overall, "overall_prior": overall_prior,
+        "month": _month_block(tot_by_day, mdates, as_of),
+        "has_reason": bool(mapping.get("reason_code")),
+        "reasons": _reason_table(resolved_by_day[as_of], res_m, ["deduction_reason"]),
+        "dispute_reasons": _reason_table(resolved_by_day[as_of], res_m, ["dispute_analyst", "deduction_reason"]),
         "credit_analysts": by("credit_analyst"),
         "dispute_analysts": by("dispute_analyst") if present("dispute_analyst") else [],
         "has_dispute": present("dispute_analyst"),
+        "regions": by("region", 30) if present("region") else [],
+        "has_region": present("region"),
+        "countries": by("country", 30) if present("country") else [],
+        "has_country": present("country"),
         "plants": by("plant", 15) if present("plant") else [],
         "has_plant": present("plant"),
         "customers": customers_all[:top],
+        "top_customers": customers_all[:5],
         "customer_groups": by("customer_group", top) if present("customer_group") else [],
         "has_customer_group": present("customer_group"),
         "ptp_items": _ptp_items(parsed[as_of]), "has_ptp": bool(mapping.get("status")),
@@ -1228,6 +1412,8 @@ def _fmt_cell(v, kind: str, cur: str) -> str:
         return f"{int(v):,}" if isinstance(v, (int, float)) else "—"
     if kind == "text":
         return _esc(v if v is not None else "")
+    if v is None:                       # e.g. a change vs a day that doesn't exist yet
+        return "—"
     return _nice_money(v, cur)
 
 
@@ -1417,11 +1603,44 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
                 f'<div class="card"><h3>{_esc(measure)} — ranked high to low</h3>{chart}</div>'
                 f"{_table(rows, cols, cur)}")
 
-    disp = section("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE,
+    def lead(label: str) -> list[tuple]:
+        return _cols_named(label, _COLS_LEADER)
+
+    month = report.get("month") or {}
+    mdays = month.get("days") or []
+    month_sec = ""
+    if mdays:
+        cmp_rows = [{"name": lbl, **month["compare"][k]} for k, lbl in _MONTH_LABELS if k in month.get("compare", {})]
+        month_sec = (
+            f"<h2>Month trend — {_esc(period_label(month['as_of']))}</h2>"
+            f'<div class="sub"><b>{month.get("days_uploaded", 0)}</b> day(s) uploaded this month, starting '
+            f"{_esc(month.get('first_day', ''))}. Changes are shown against the last uploaded day and "
+            f"against the first day of the month.</div>"
+            f'<div class="card"><h3>Total AR &amp; past due by day</h3>'
+            f'{_svg_trend(mdays, [("open", _C_AR, "Total AR"), ("past_due", _C_PD, "Past due")], cur)}</div>'
+            f'<div class="card"><h3>Collected by day and month-to-date</h3>'
+            f'{_svg_trend(mdays, [("collected", _C_COLL, "Collected (day)"), ("collected_mtd", _C_AR, "Collected (MTD)")], cur)}</div>'
+            f'<div class="card"><h3>Where the month stands now</h3>'
+            f'{_table(cmp_rows, [("name", "Measure", "text"), ("value", "Today", "money"), ("vs_prior", "vs last day", "money"), ("vs_start", "vs month start", "money")], cur)}</div>'
+            f'<div class="card"><h3>Day by day</h3>{_table(mdays, _COLS_MONTH, cur)}</div>')
+
+    disp = section("By dispute analyst", report.get("dispute_analysts", []), lead("Dispute analyst"),
                    "deductions", "deductions_resolved") if report.get("has_dispute") else ""
-    plant = section("By plant", report.get("plants", []), _cols_named("Plant")) if report.get("has_plant") else ""
-    cust = section("Top customers", report.get("customers", []), _cols_named("Customer"))
-    cg = section("By customer group", report.get("customer_groups", []), _cols_named("Customer group")) \
+    reasons = ""
+    if report.get("has_reason"):
+        reasons = (f'<h2>Deductions resolved by reason</h2>'
+                   f'<div class="card"><h3>Reason codes on the cleared deductions</h3>'
+                   f"{_table(report.get('reasons', []), _COLS_REASON, cur)}</div>"
+                   f'<div class="card"><h3>By dispute analyst and reason</h3>'
+                   f"{_table(report.get('dispute_reasons', []), _COLS_DISP_REASON, cur)}</div>")
+    region = section("By region", report.get("regions", []), lead("Region"), "open", "past_due") \
+        if report.get("has_region") else ""
+    country = section("By country", report.get("countries", []), lead("Country"), "open", "past_due") \
+        if report.get("has_country") else ""
+    plant = section("By plant", report.get("plants", []), lead("Plant")) if report.get("has_plant") else ""
+    top5 = section("Top 5 customers", report.get("top_customers", []), lead("Customer"), "collected_mtd", "collected")
+    cust = section("Top customers", report.get("customers", []), lead("Customer"))
+    cg = section("By customer group", report.get("customer_groups", []), lead("Customer group")) \
         if report.get("has_customer_group") else ""
 
     ptp_items = report.get("ptp_items") or []
@@ -1455,10 +1674,12 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         f'<div class="card"><h3>Total AR &amp; past due by day</h3>{ar_pd}</div>'
         f'<div class="card"><h3>Collected &amp; deductions cleared by day</h3>{flows}</div>'
         f'<div class="card"><h3>Daily summary (overall)</h3>{_table(trend, _COLS_TREND, cur)}</div>'
+        f"{month_sec}"
+        f"{top5}{region}{country}"
         "<h2>By credit analyst</h2>"
         f'<div class="card"><h3>Total AR by analyst (past due overlaid)</h3>{_svg_hbars(report.get("credit_analysts", []), cur, "open", "past_due")}</div>'
-        f"{_table(report.get('credit_analysts', []), _COLS_CREDIT, cur)}"
-        f"{disp}{plant}{cg}{cust}{ptp}"
+        f"{_table(report.get('credit_analysts', []), lead('Credit analyst'), cur)}"
+        f"{disp}{reasons}{plant}{cg}{cust}{ptp}"
         f'<div class="foot">CloseLoop AR · generated {_esc(gen)} · figures in {_esc(cur)}. '
         "Total AR is the full open-item amount column (net of credit memos and deductions); past due is "
         "whatever is not current or future; collected and deductions-cleared are the day-on-day drops.</div>"
@@ -1478,6 +1699,8 @@ def _xl_value(r: dict, key: str, kind: str):
         return round(v, 4) if isinstance(v, (int, float)) else None
     if kind in ("int", "rank"):
         return int(v) if isinstance(v, (int, float)) else None
+    if v is None:
+        return None
     return v if isinstance(v, (int, float)) else 0
 
 
@@ -1668,14 +1891,36 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         bar.legend = None
         ws.add_chart(bar, f"{get_column_letter(len(_COLS_TREND) + 2)}{trow + 17}")
 
-    dim_sheet("By credit analyst", report.get("credit_analysts", []), _COLS_CREDIT)
+    def lead(label: str) -> list[tuple]:
+        return _cols_named(label, _COLS_LEADER)
+
+    month = report.get("month") or {}
+    if month.get("days"):
+        dim_sheet("Month trend", month["days"], _COLS_MONTH)
+        mw = wb.create_sheet("Month comparison")
+        mw.cell(1, 1, f"{company} — month so far: changes vs last day and vs month start").font = title_font
+        mw.cell(2, 1, f"{month.get('days_uploaded', 0)} day(s) uploaded in {month.get('month', '')} · "
+                      f"figures in {cur}").font = sub_font
+        cmp_rows = [{"name": lbl, **month["compare"][k]} for k, lbl in _MONTH_LABELS if k in month.get("compare", {})]
+        write_table(mw, 4, [("name", "Measure", "text"), ("value", "Today", "money"),
+                            ("vs_prior", "vs last day", "money"), ("vs_start", "vs month start", "money")], cmp_rows)
+        mw.column_dimensions["A"].width = 30
+    dim_sheet("By credit analyst", report.get("credit_analysts", []), lead("Credit analyst"))
     if report.get("has_dispute"):
-        dim_sheet("By dispute analyst", report.get("dispute_analysts", []), _COLS_DISPUTE)
+        dim_sheet("By dispute analyst", report.get("dispute_analysts", []), lead("Dispute analyst"))
+    if report.get("has_region"):
+        dim_sheet("By region", report.get("regions", []), lead("Region"))
+    if report.get("has_country"):
+        dim_sheet("By country", report.get("countries", []), lead("Country"))
+    if report.get("has_reason"):
+        dim_sheet("Deduction reasons", report.get("reasons", []), _COLS_REASON)
+        dim_sheet("Dispute x reason", report.get("dispute_reasons", []), _COLS_DISP_REASON)
     if report.get("has_plant"):
-        dim_sheet("By plant", report.get("plants", []), _cols_named("Plant"))
+        dim_sheet("By plant", report.get("plants", []), lead("Plant"))
     if report.get("has_customer_group"):
-        dim_sheet("By customer group", report.get("customer_groups", []), _cols_named("Customer group"))
-    dim_sheet("Top customers", report.get("customers", []), _cols_named("Customer"))
+        dim_sheet("By customer group", report.get("customer_groups", []), lead("Customer group"))
+    dim_sheet("Top 5 customers", report.get("top_customers", []), lead("Customer"))
+    dim_sheet("Top customers", report.get("customers", []), lead("Customer"))
     ptp_items = report.get("ptp_items") or []
     if report.get("has_ptp") and ptp_items:
         prows = [{**it, "rank": i} for i, it in enumerate(ptp_items, 1)]

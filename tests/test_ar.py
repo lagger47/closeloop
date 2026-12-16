@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from closeloop import ar
 
@@ -404,3 +405,64 @@ def test_insights_single_day_has_no_prior_movement():
     rep = ar.leadership([("2026-01-01", day)], _mapping(), _analyst_map())
     mv = rep["insights"]["movement"]
     assert mv["has_prior"] is False and mv["opening"] is None and mv["closing"] is not None
+
+
+def test_month_dates_are_the_calendar_month_up_to_the_selected_day():
+    days = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-05", "2026-12-09"]
+    assert ar._month_dates(days, "2026-12-05") == ["2026-12-01", "2026-12-02", "2026-12-05"]
+    assert ar._month_dates(days, "2026-11-30") == ["2026-11-30"]
+
+
+def test_month_to_date_collected_sums_the_month_day_over_day_flows():
+    from closeloop import builder
+    from closeloop.sample_data import generate_analyst_map, generate_ar
+
+    snaps = generate_ar(days=10)
+    mapping = ar.suggest_mapping(builder.profile(snaps[0][1]))
+    amap = ar.parse_analyst_map(generate_analyst_map())
+    dates, _parsed, _coll, detail, _res, _b, _n = ar._prepare(snaps, mapping, amap)
+    last = dates[-1]
+    expected = sum(float(detail[d]["collected"].sum()) for d in dates if d[:7] == last[:7] and d <= last)
+    rep = ar.run(snaps, mapping, amap, as_of=last)
+    assert rep["team"]["collected_mtd"] == pytest.approx(expected)
+    assert rep["team"]["collected_mtd"] >= rep["team"]["collected"] > 0
+    assert rep["team"]["month"] == last[:7]
+    # every breakdown row carries the month-to-date figures, and they add up to the team figure
+    assert sum(r["collected_mtd"] for r in rep["rows"]) == pytest.approx(expected)
+    assert sum(c["collected_mtd"] for c in rep["customers"]) == pytest.approx(expected)
+    lead = ar.leadership(snaps, mapping, amap, as_of=last)
+    assert lead["overall"]["collected_mtd"] == pytest.approx(expected)
+    assert sum(r["collected_mtd"] for r in lead["credit_analysts"]) == pytest.approx(expected)
+    assert sum(r["collected_pastdue_mtd"] for r in lead["credit_analysts"]) == pytest.approx(
+        lead["overall"]["collected_pastdue_mtd"])
+
+
+def test_deductions_resolved_break_down_by_reason_with_blanks_left_as_no_reason():
+    def with_reason(df, reasons):
+        df = df.copy()
+        df["Reason Code"] = reasons
+        return df
+
+    day1 = with_reason(_snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+        ["100", "Acme", "DED1", "DA", "Current", "NA", "P1", -300],
+        ["200", "Globex", "DED2", "DA", "Current", "EU", "P2", -200],
+    ]), ["", "Pricing", ""])
+    day2 = with_reason(_snap([
+        ["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+    ]), [""])  # DED1 and DED2 both cleared today
+    mapping = {**_mapping(), "reason_code": "Reason Code"}
+    rep = ar.run([("2026-01-01", day1), ("2026-01-02", day2)], mapping, _analyst_map(),
+                 as_of="2026-01-02")
+    assert rep["team"]["deductions_resolved"] == 500
+    lead = ar.leadership([("2026-01-01", day1), ("2026-01-02", day2)], mapping, _analyst_map(),
+                         as_of="2026-01-02")
+    assert lead["has_reason"] is True
+    by_reason = {r["deduction_reason"]: r for r in lead["reasons"]}
+    assert by_reason["Pricing"]["resolved"] == 300
+    assert by_reason[ar.NO_REASON]["resolved"] == 200          # the blank reason is kept, not dropped
+    assert sum(r["resolved"] for r in lead["reasons"]) == 500
+    assert sum(r["resolved_mtd"] for r in lead["dispute_reasons"]) == 500
+    # without a reason column mapped, the section is switched off rather than shown as all "No reason"
+    assert ar.leadership([("2026-01-01", day1), ("2026-01-02", day2)], _mapping(), _analyst_map(),
+                         as_of="2026-01-02")["has_reason"] is False
