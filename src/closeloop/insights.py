@@ -100,6 +100,11 @@ def ratios(overall: dict, prior: dict | None, customers: list[dict]) -> dict:
         "resolved_pct": (resolved / (resolved + deductions) if (resolved + deductions) > 0 else None),
         "deductions": deductions, "deductions_resolved": resolved,
         "accounts": overall.get("accounts"), "customers": overall.get("customers"),
+        # promise to pay: what customers committed to, and how much of it is already past due
+        "ptp": float(overall.get("ptp") or 0.0), "ptp_accounts": int(overall.get("ptp_accounts") or 0),
+        "ptp_pastdue": overall.get("ptp_pastdue"), "ptp_current": overall.get("ptp_current"),
+        "collected_mtd": overall.get("collected_mtd"), "collected_pastdue_mtd": overall.get("collected_pastdue_mtd"),
+        "deductions_resolved_mtd": overall.get("deductions_resolved_mtd"),
     }
     out.update(_concentration(customers, closing))
     return out
@@ -183,6 +188,22 @@ def narrative(period_label: str, overall: dict, prior: dict | None, mv: dict, ra
         rp = ratio.get("resolved_pct")
         add("good", f"Resolved {money(ratio['deductions_resolved'], cur)} of open deductions"
                     + (f" ({pct(rp)} of the deduction book)" if rp is not None else "") + ".")
+
+    # 7 — Promise to pay: how much is committed, and how much of it is already late
+    if ratio.get("ptp"):
+        late = ratio.get("ptp_pastdue")
+        n = ratio.get("ptp_accounts") or 0
+        tail = ""
+        if isinstance(late, (int, float)):
+            not_due = ratio["ptp"] - late
+            if late <= 0.5:
+                tail = " — none of it past due yet"
+            elif not_due <= 0.5:
+                tail = " — all of it already past due, so it should be collected now"
+            else:
+                tail = f" — {money(late, cur)} of it already past due, {money(not_due, cur)} not yet due"
+        add("neutral", f"Customers have promised to pay {money(ratio['ptp'], cur)} across {n} open "
+                       f"item{'s' if n != 1 else ''}{tail}.")
 
     # Headline
     if mv.get("has_prior") and mv.get("opening"):

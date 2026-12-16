@@ -133,10 +133,11 @@ def generate_ar(seed: int = 5, days: int = 10, end: str = "2026-12-11") -> list[
         if amount is None:
             amount = round(rng.uniform(3_000, 48_000), 2)
         due = as_of - _timedelta(days=rng.randint(5, 115)) if past else as_of + _timedelta(days=rng.randint(6, 45))
-        # A collector note: overdue invoices sometimes carry a promise to pay; disputes read "Disputed".
+        # A collector note: overdue invoices often carry a promise to pay (and a few not-yet-due ones,
+        # where the customer has already committed a pay date); disputes read "Disputed".
         if doc_type == "DA":
             status = "Disputed - with customer"
-        elif doc_type in ("DR", "RV", "DB") and past and rng.random() < 0.38:
+        elif doc_type in ("DR", "RV", "DB") and rng.random() < (0.38 if past else 0.10):
             status = rng.choice(_PTP_STATUSES)
         else:
             status = rng.choice(_OTHER_STATUSES)

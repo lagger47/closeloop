@@ -1037,3 +1037,12 @@ h3.sec { font-size: 15px; margin: 4px 0 10px; }
 .rate { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .rate .att { width: 96px; }
 .rate-txt { font-variant-numeric: tabular-nums; font-weight: 650; }
+/* promise to pay by bucket */
+.ptp-split { display: grid; gap: 10px; align-content: center; padding: 6px 4px; }
+.ptp-split > div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line, var(--grid)); padding: 8px 0; }
+.ptp-split b { font-variant-numeric: tabular-nums; }
+.when { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--grid); }
+.when.ok { color: var(--good); }
+.when.late { color: var(--bad); }
+.table-card .table-wrap { margin-top: 10px; }
+.ptp-card .table-wrap { margin-bottom: 16px; }

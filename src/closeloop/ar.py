@@ -985,6 +985,8 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
     _team_rates(team, opening_rows)
     team["opening_day"] = od
 
+    ptp = _ptp_pack(today_f)
+    team["ptp_current"], team["ptp_pastdue"] = ptp["current"], ptp["past_due"]
     prior = dates[idx - 1] if idx > 0 else None
     ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
                           team, by_day.get(prior) if prior else None, period_label(as_of), currency,
@@ -994,7 +996,7 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
         "dim_label": DIM_LABEL.get(dimension, dimension), "buckets": buckets, "baseline": baseline,
         "insights": ins,
         "rows": rows, "team": team, "customers": customers[:50],
-        "ptp_items": _ptp_items(today_f), "has_ptp": bool(mapping.get("status")),
+        "ptp_items": _ptp_items(today_f, top=1000), "has_ptp": bool(mapping.get("status")), "ptp": ptp,
         "aging": _aging(today_f, mapping, coll_types), "trend": _trend(by_day, dates, as_of),
         "reconciliation": reconciliation(today_f, mapping),
         "collected_by_bucket": _bucket_series(team), "prior": dates[idx - 1] if idx > 0 else None,
@@ -1224,6 +1226,47 @@ _COLS_PTP = [
 ]
 
 
+# Leader pack layouts: collections (where the month's cash came from), disputes, promise to pay by bucket.
+_COLS_COLLECT = [
+    ("rank", "#", "rank"), ("name", "Name", "text"),
+    ("collected_mtd", "Collected (MTD)", "money"), ("share_mtd", "Share of month", "pct"),
+    ("collected_pastdue_mtd", "From past due (MTD)", "money"), ("collected", "Collected (day)", "money"),
+    ("collected_vs_prior", "Collected vs last day", "money"), ("open", "Total AR now", "money"),
+    ("past_due", "Past due now", "money"),
+    ("pastdue_collected_pct_mtd", "% of portfolio collected from past due (MTD)", "pct"),
+    ("ptp", "Promised to pay", "money"),
+]
+_COLS_DISP_GROUP = [
+    ("rank", "#", "rank"), ("name", "Name", "text"),
+    ("deductions_resolved_mtd", "Resolved (MTD)", "money"), ("deductions_resolved", "Resolved (day)", "money"),
+    ("deductions", "Still open", "money"), ("deductions_vs_prior", "Open vs last day", "money"),
+    ("deductions_vs_start", "Open vs month start", "money"),
+    ("deductions_resolved_pct_mtd", "% resolved (MTD)", "pct"), ("customers", "Customers", "int"),
+]
+_COLS_REASON_FULL = [
+    ("name", "Deduction reason", "text"),
+    ("deductions_resolved_mtd", "Resolved (MTD)", "money"), ("deductions_resolved", "Resolved (day)", "money"),
+    ("deductions", "Still open", "money"), ("items", "Open items", "int"),
+    ("deductions_resolved_pct_mtd", "% resolved (MTD)", "pct"),
+]
+_COLS_BUCKET = [("bucket", "Aging bucket", "text"), ("amount", "Amount", "money"), ("share", "Share", "pct")]
+_COLS_PTP_BUCKET = [
+    ("bucket", "Aging bucket", "text"), ("amount", "Promised to pay", "money"), ("share", "Share", "pct"),
+    ("accounts", "Items", "int"), ("customers", "Customers", "int"), ("when", "When it should be collected", "text"),
+]
+
+
+def ptp_analyst_layout(ptp: dict) -> tuple[list[tuple], list[dict]]:
+    """Promise to pay per credit analyst with one column per aging bucket (rows flattened for export)."""
+    buckets = ptp.get("buckets") or []
+    cols = [("name", "Credit analyst", "text"), ("amount", "Promised to pay", "money"),
+            ("current", "Not yet due", "money"), ("past_due", "Past due", "money"), ("accounts", "Items", "int")]
+    cols += [(f"b::{b}", str(b), "money") for b in buckets]
+    rows = [{**{k: v for k, v in a.items() if k != "by_bucket"},
+             **{f"b::{b}": a.get("by_bucket", {}).get(b, 0.0) for b in buckets}} for a in ptp.get("by_analyst") or []]
+    return cols, rows
+
+
 def contest_ranked(rows: list[dict], dimension: str) -> list[dict]:
     """Rows re-ranked the way the analyst contest ranks them: month to date and relative to the
     portfolio. Dispute analysts by the share of deductions resolved; everyone else by past due
@@ -1415,6 +1458,172 @@ def _reason_table(day_frame: pd.DataFrame, mtd_frames: list[pd.DataFrame], keys:
              "resolved_mtd": float(r["resolved_mtd"])} for r in table.to_dict("records")]
 
 
+# ---------------------------------------------------------------- leader packs: promise to pay, collections, disputes
+def ptp_when(bucket: object) -> str:
+    """When a promise sitting in this aging bucket should turn into cash — the read a leader wants."""
+    if _is_current_bucket(str(bucket)):
+        return "Not yet due — should land by its due date"
+    br = bucket_range(str(bucket))
+    lo = br[0] if br and br[0] is not None else None
+    if lo is None:
+        return "Past due — collect on the promised date"
+    if lo <= 30:
+        return "Just past due — expect it this month"
+    if lo <= 60:
+        return "1–2 months late — follow up on the promise"
+    if lo <= 90:
+        return "2–3 months late — confirm the date, escalate if it slips"
+    return "Over 90 days late — at risk, escalate"
+
+
+def _ptp_pack(today: pd.DataFrame) -> dict:
+    """Promise-to-pay totals split by aging bucket (so a leader can see when it should be collected)
+    and by credit analyst × bucket. Every flagged item counts — no top-N cut."""
+    f = today[today["ptp"] > 0] if "ptp" in today.columns else today.iloc[0:0]
+    empty = {"total": 0.0, "accounts": 0, "customers": 0, "current": 0.0, "past_due": 0.0,
+             "buckets": [], "by_bucket": [], "by_analyst": []}
+    if not len(f):
+        return empty
+    total = float(f["ptp"].sum())
+    is_cur = map_unique(f["aging_bucket"].astype(str), lambda u: u.map(_is_current_bucket)).astype(bool)
+    current = float(f.loc[is_cur, "ptp"].sum())
+    f = f.assign(aging_bucket=f["aging_bucket"].astype(str))
+    g = f.groupby("aging_bucket").agg(amount=("ptp", "sum"), accounts=("key", "nunique"),
+                                      customers=("customer_no", "nunique"))
+    order = order_buckets(g.index)
+    by_bucket = []
+    for b in order:
+        row = g.loc[b]
+        by_bucket.append({"bucket": b, "amount": float(row["amount"]), "accounts": int(row["accounts"]),
+                          "customers": int(row["customers"]), "share": float(row["amount"]) / total if total else None,
+                          "is_current": _is_current_bucket(b), "when": ptp_when(b)})
+    piv = f.pivot_table(index="credit_analyst", columns="aging_bucket", values="ptp", aggfunc="sum", fill_value=0.0)
+    acc = f.groupby("credit_analyst")["key"].nunique()
+    cur_by = f[is_cur].groupby("credit_analyst")["ptp"].sum()
+    by_analyst = []
+    for name, r in piv.iterrows():
+        amt = float(r.sum())
+        cv = float(cur_by.get(name, 0.0))
+        by_analyst.append({"name": str(name), "amount": amt, "accounts": int(acc.get(name, 0)),
+                           "current": cv, "past_due": amt - cv,
+                           "by_bucket": {str(b): float(v) for b, v in r.items() if abs(v) > 0.004}})
+    by_analyst.sort(key=lambda r: -r["amount"])
+    return {"total": total, "accounts": int(f["key"].nunique()), "customers": int(f["customer_no"].nunique()),
+            "current": current, "past_due": total - current, "buckets": order,
+            "by_bucket": by_bucket, "by_analyst": by_analyst}
+
+
+def _bucket_rollup(frames: list[pd.DataFrame], value: str) -> list[dict]:
+    """Sum ``value`` by aging bucket across frames, in bucket order, with each bucket's share."""
+    parts = [f[["bucket", value]] for f in frames if len(f) and "bucket" in f.columns]
+    if not parts:
+        return []
+    s = pd.concat(parts, ignore_index=True).astype({"bucket": str}).groupby("bucket")[value].sum()
+    total = float(s.sum())
+    return [{"bucket": b, "amount": float(s[b]), "share": float(s[b]) / total if total else None,
+             "is_current": _is_current_bucket(b)}
+            for b in order_buckets(s.index) if abs(float(s[b])) > 0.004]
+
+
+def _collections_pack(overall: dict, det_m: list[pd.DataFrame], det_day: pd.DataFrame,
+                      by_dim: dict[str, list[dict]], customers: list[dict], month: dict) -> dict:
+    """Where this month's cash came from: which aging buckets, regions, plants, analysts and customers.
+    Every table is sorted by collected month to date and carries each group's share of the total."""
+    mtd = float(overall.get("collected_mtd") or 0.0)
+    pd_mtd = float(overall.get("collected_pastdue_mtd") or 0.0)
+    oo = float(overall.get("opening_open") or 0.0)
+
+    def ranked(rows: list[dict], limit: int | None = None) -> list[dict]:
+        out = sorted((dict(r) for r in rows), key=lambda r: -(r.get("collected_mtd") or 0.0))
+        out = [r for r in out if (r.get("collected_mtd") or 0) > 0.004 or (r.get("open") or 0) > 0.004]
+        for i, r in enumerate(out, 1):
+            r["rank"] = i
+            r["share_mtd"] = (r.get("collected_mtd") or 0.0) / mtd if mtd else None
+        return out[:limit] if limit else out
+
+    paying = [c for c in customers if (c.get("collected_mtd") or 0) > 0.004]
+    return {
+        "kpis": {
+            "collected_mtd": mtd, "collected_pastdue_mtd": pd_mtd,
+            "pastdue_share_mtd": pd_mtd / mtd if mtd else None,
+            "collected": float(overall.get("collected") or 0.0),
+            "collected_pastdue": float(overall.get("collected_pastdue") or 0.0),
+            "opening_open": oo, "collected_pct_of_opening": mtd / oo if oo else None,
+            "pastdue_collected_pct_mtd": overall.get("pastdue_collected_pct_mtd"),
+            "past_due": float(overall.get("past_due") or 0.0), "open": float(overall.get("open") or 0.0),
+            "paying_customers": len(paying), "days": int(overall.get("mtd_days") or 0),
+            "ptp": float(overall.get("ptp") or 0.0),
+        },
+        "days": [{k: d.get(k) for k in ("date", "collected", "collected_pastdue", "collected_mtd",
+                                        "collected_pastdue_mtd")} for d in (month.get("days") or [])],
+        "by_bucket": _bucket_rollup(det_m, "collected"),
+        "by_bucket_day": _bucket_rollup([det_day], "collected"),
+        "dims": [{"key": k, "label": DIM_LABEL.get(k, k), "rows": ranked(v)} for k, v in by_dim.items() if v],
+        "customers": ranked(customers, 15),
+    }
+
+
+def _disputes_pack(overall: dict, today: pd.DataFrame, opening: pd.DataFrame, res_m: list[pd.DataFrame],
+                   res_day: pd.DataFrame, tot_by_day: dict[str, dict], mdates: list[str],
+                   by_dim: dict[str, list[dict]], customers: list[dict], has_reason: bool) -> dict:
+    """Deductions only: what is open, what the team cleared (day and month), on which reasons,
+    customers and plants, and how old the open deductions are."""
+    ded = today[today["type"] == "deduction"].assign(a=lambda x: x["open"].abs())
+    open_now = float(ded["a"].sum())
+    opening_open = float(opening.loc[opening["type"] == "deduction", "open"].abs().sum())
+    resolved_mtd = float(overall.get("deductions_resolved_mtd") or 0.0)
+    # opening + new − resolved = open now  →  new raised this month
+    new_mtd = max(0.0, open_now - opening_open + resolved_mtd)
+
+    # by reason: open now + resolved day + resolved month to date
+    open_by_reason = ded.groupby("deduction_reason").agg(open=("a", "sum"), items=("key", "nunique"))
+    resolved = {r["deduction_reason"]: r for r in _reason_table(res_day, res_m, ["deduction_reason"])}
+    reasons = []
+    for name in sorted(set(open_by_reason.index.astype(str)) | set(resolved)):
+        o = open_by_reason.loc[name] if name in open_by_reason.index else None
+        rv = resolved.get(name, {})
+        rm = float(rv.get("resolved_mtd") or 0.0)
+        op = float(o["open"]) if o is not None else 0.0
+        reasons.append({"name": name, "deductions": op, "items": int(o["items"]) if o is not None else 0,
+                        "deductions_resolved": float(rv.get("resolved") or 0.0), "deductions_resolved_mtd": rm,
+                        "deductions_resolved_pct_mtd": rm / (rm + op) if (rm + op) > 0 else None})
+    reasons.sort(key=lambda r: -(r["deductions_resolved_mtd"] + r["deductions"]))
+
+    open_by_bucket = []
+    if len(ded):
+        s = ded.astype({"aging_bucket": str}).groupby("aging_bucket")["a"].sum()
+        open_by_bucket = [{"bucket": b, "amount": float(s[b]), "share": float(s[b]) / open_now if open_now else None}
+                          for b in order_buckets(s.index) if float(s[b]) > 0.004]
+
+    def ranked(rows: list[dict], limit: int | None = None) -> list[dict]:
+        out = [dict(r) for r in rows if (r.get("deductions") or 0) > 0.004 or (r.get("deductions_resolved_mtd") or 0) > 0.004]
+        out.sort(key=lambda r: (-(r.get("deductions_resolved_mtd") or 0.0), -(r.get("deductions") or 0.0)))
+        for i, r in enumerate(out, 1):
+            r["rank"] = i
+        return out[:limit] if limit else out
+
+    cum = 0.0
+    days = []
+    for d in mdates:
+        t = tot_by_day[d]
+        cum += float(t.get("deductions_resolved") or 0.0)
+        days.append({"date": d, "deductions": float(t.get("deductions") or 0.0),
+                     "deductions_resolved": float(t.get("deductions_resolved") or 0.0), "deductions_resolved_mtd": cum})
+    analysts = by_dim.get("dispute_analyst") or []
+    return {
+        "kpis": {"deductions": open_now, "items": int(ded["key"].nunique()) if len(ded) else 0,
+                 "opening": opening_open, "new_mtd": new_mtd, "resolved_mtd": resolved_mtd,
+                 "resolved": float(overall.get("deductions_resolved") or 0.0),
+                 "resolved_pct_mtd": overall.get("deductions_resolved_pct_mtd"),
+                 "customers": int(ded["customer_no"].nunique()) if len(ded) else 0, "days": len(mdates)},
+        "days": days, "has_reason": has_reason, "reasons": reasons, "open_by_bucket": open_by_bucket,
+        "analysts": contest_ranked(analysts, "dispute_analyst") if analysts else [],
+        "dims": [{"key": k, "label": DIM_LABEL.get(k, k), "rows": ranked(v)} for k, v in by_dim.items()
+                 if v and k != "dispute_analyst"],
+        "customers": ranked(customers, 15),
+    }
+
+
 def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
                as_of: str | None = None, baseline: dict | None = None, top: int = 10,
                prepared: tuple | None = None, currency: str = "USD") -> dict:
@@ -1455,31 +1664,47 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
                **_mtd_team(_flow_rollup(det_m, res_m, "credit_analyst", None)),
                "month": as_of[:7], "mtd_days": len(mdates), "opening_day": open_day}
     _team_rates(overall, list(ref_rows(open_day, "credit_analyst").values()))
+    ptp = _ptp_pack(parsed[as_of])
+    overall["ptp_current"], overall["ptp_pastdue"] = ptp["current"], ptp["past_due"]
     overall_prior = _derive(tot_by_day[prior]) if prior else None
     customers_all = by("customer")
+    # every breakdown once, in full; the page sections below take slices of these
+    full = {dim: by(dim) for dim in ("credit_analyst", "dispute_analyst", "region", "country", "plant",
+                                     "bu", "customer_group") if dim == "credit_analyst" or present(dim)}
+    month = _month_block(tot_by_day, mdates, as_of)
+    has_reason = bool(mapping.get("reason_code"))
     ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
                           overall, overall_prior, period_label(as_of), currency, customers_all=customers_all)
     return {
         "as_of": as_of, "prior": prior, "periods": dates, "notes": notes, "buckets": buckets,
         "overall": overall, "overall_prior": overall_prior,
-        "month": _month_block(tot_by_day, mdates, as_of),
-        "has_reason": bool(mapping.get("reason_code")),
+        "month": month,
+        "has_reason": has_reason,
+        "ptp": ptp,
+        "collections": _collections_pack(
+            overall, det_m, detail_by_day[as_of],
+            {k: full[k] for k in ("region", "country", "plant", "bu", "customer_group", "credit_analyst") if k in full},
+            customers_all, month),
+        "disputes": _disputes_pack(
+            overall, parsed[as_of], parsed[open_day], res_m, resolved_by_day[as_of], tot_by_day, mdates,
+            {k: full[k] for k in ("dispute_analyst", "region", "country", "plant", "customer_group") if k in full},
+            customers_all, has_reason),
         "reasons": _reason_table(resolved_by_day[as_of], res_m, ["deduction_reason"]),
         "dispute_reasons": _reason_table(resolved_by_day[as_of], res_m, ["dispute_analyst", "deduction_reason"]),
-        "credit_analysts": by("credit_analyst"),
-        "dispute_analysts": by("dispute_analyst") if present("dispute_analyst") else [],
+        "credit_analysts": full["credit_analyst"],
+        "dispute_analysts": full.get("dispute_analyst", []),
         "has_dispute": present("dispute_analyst"),
-        "regions": by("region", 30) if present("region") else [],
+        "regions": full.get("region", [])[:30],
         "has_region": present("region"),
-        "countries": by("country", 30) if present("country") else [],
+        "countries": full.get("country", [])[:30],
         "has_country": present("country"),
-        "plants": by("plant", 15) if present("plant") else [],
+        "plants": full.get("plant", [])[:15],
         "has_plant": present("plant"),
         "customers": customers_all[:top],
         "top_customers": customers_all[:5],
-        "customer_groups": by("customer_group", top) if present("customer_group") else [],
+        "customer_groups": full.get("customer_group", [])[:top],
         "has_customer_group": present("customer_group"),
-        "ptp_items": _ptp_items(parsed[as_of]), "has_ptp": bool(mapping.get("status")),
+        "ptp_items": _ptp_items(parsed[as_of], top=1000), "has_ptp": bool(mapping.get("status")),
         "trend": [{"date": d, **_derive(tot_by_day[d])} for d in dates],
         "aging": _aging(parsed[as_of], mapping, coll_types),
         "insights": ins,
@@ -1814,6 +2039,65 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
                f'<div class="card"><h3>Promised to pay by customer — ranked high to low</h3>{pchart}</div>'
                f"{_table(prows, _COLS_PTP, cur)}")
 
+    # month to date + promise to pay, right under the headline figures
+    pk = report.get("ptp") or {}
+    mtd_items = [("Collected (MTD)", _nice_money(overall.get("collected_mtd"), cur)),
+                 ("From past due (MTD)", _nice_money(overall.get("collected_pastdue_mtd"), cur)),
+                 ("Deductions resolved (MTD)", _nice_money(overall.get("deductions_resolved_mtd"), cur))]
+    if report.get("has_ptp"):
+        mtd_items += [("Promised to pay", _nice_money(pk.get("total", overall.get("ptp")), cur)),
+                      ("Promised · not yet due", _nice_money(pk.get("current"), cur)),
+                      ("Promised · already past due", _nice_money(pk.get("past_due"), cur))]
+    mtd_kpis = '<div class="kpis">' + "".join(
+        f'<div class="kpi"><div class="kpi-l">{_esc(lbl)}</div><div class="kpi-v">{_esc(v)}</div></div>'
+        for lbl, v in mtd_items) + "</div>"
+
+    co = report.get("collections") or {}
+    coll_sec = ""
+    if co:
+        ck = co.get("kpis", {})
+        coll_sec = ("<h2>Collections — month to date</h2>"
+                    f'<div class="sub">{_esc(_nice_money(ck.get("collected_mtd"), cur))} collected this month, '
+                    f'{_esc(_nice_money(ck.get("collected_pastdue_mtd"), cur))} of it from past due · '
+                    f'{ck.get("paying_customers", 0)} customer(s) paid</div>'
+                    f'<div class="card"><h3>Where the cash came from — aging bucket</h3>'
+                    f'{_table(co.get("by_bucket", []), _cols_named("Aging bucket", _COLS_BUCKET), cur)}</div>')
+        for d in co.get("dims", []):
+            coll_sec += section(f"Collected by {d['label'].lower()}", d["rows"], _cols_named(d["label"], _COLS_COLLECT),
+                                "collected_mtd", "collected_pastdue_mtd")
+        coll_sec += section("Customers who paid the most this month", co.get("customers", []),
+                            _cols_named("Customer", _COLS_COLLECT), "collected_mtd", "collected_pastdue_mtd")
+    di = report.get("disputes") or {}
+    disp_sec = ""
+    if di:
+        dk = di.get("kpis", {})
+        rp = dk.get("resolved_pct_mtd")
+        disp_sec = ("<h2>Disputes — deductions</h2>"
+                    f'<div class="sub">{_esc(_nice_money(dk.get("resolved_mtd"), cur))} resolved this month'
+                    f'{f" ({rp * 100:.1f}% of deductions worked)" if isinstance(rp, (int, float)) else ""} · '
+                    f'{_esc(_nice_money(dk.get("deductions"), cur))} still open on {dk.get("items", 0)} item(s) · '
+                    f'{_esc(_nice_money(dk.get("new_mtd"), cur))} new this month</div>')
+        if di.get("analysts"):
+            disp_sec += section("Dispute analysts — ranked by % resolved (MTD)", di["analysts"],
+                                _cols_named("Dispute analyst", _COLS_DISP_GROUP), "deductions_resolved_mtd", "deductions")
+        if di.get("reasons"):
+            disp_sec += section("By deduction reason", di["reasons"], _COLS_REASON_FULL,
+                                "deductions_resolved_mtd", "deductions")
+        if di.get("open_by_bucket"):
+            disp_sec += (f'<div class="card"><h3>How old the open deductions are</h3>'
+                         f'{_table(di["open_by_bucket"], _COLS_BUCKET, cur)}</div>')
+        for d in di.get("dims", []):
+            disp_sec += section(f"Deductions by {d['label'].lower()}", d["rows"], _cols_named(d["label"], _COLS_DISP_GROUP),
+                                "deductions_resolved_mtd", "deductions")
+        disp_sec += section("Customers with the most deductions", di.get("customers", []),
+                            _cols_named("Customer", _COLS_DISP_GROUP), "deductions", "deductions_resolved_mtd")
+    if pk.get("by_bucket"):
+        pcols, prow2 = ptp_analyst_layout(pk)
+        ptp_b = ('<div class="card"><h3>Promise to pay by aging bucket — when it should be collected</h3>'
+                 f"{_table(pk['by_bucket'], _COLS_PTP_BUCKET, cur)}</div>"
+                 f'<div class="card"><h3>Promise to pay by credit analyst and bucket</h3>{_table(prow2, pcols, cur)}</div>')
+        ptp = (ptp[: ptp.index("</div>") + 6] + ptp_b + ptp[ptp.index("</div>") + 6:]) if ptp else ""
+
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
@@ -1829,10 +2113,12 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         f"{_insights_html(report.get('insights'), cur)}"
         "<h2>Overall</h2>"
         f"{_kpi_cards(overall, prior, cur)}"
+        f"{mtd_kpis}"
         f'<div class="card"><h3>Total AR &amp; past due by day</h3>{ar_pd}</div>'
         f'<div class="card"><h3>Collected &amp; deductions cleared by day</h3>{flows}</div>'
         f'<div class="card"><h3>Daily summary (overall)</h3>{_table(trend, _COLS_TREND, cur)}</div>'
         f"{month_sec}"
+        f"{coll_sec}{disp_sec}"
         f"{top5}{region}{country}"
         "<h2>By credit analyst</h2>"
         f'<div class="card"><h3>Total AR by analyst (past due overlaid)</h3>{_svg_hbars(report.get("credit_analysts", []), cur, "open", "past_due")}</div>'
@@ -1901,13 +2187,16 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
             ws.column_dimensions[get_column_letter(ci)].width = 5 if kind == "rank" else (26 if kind == "text" else 16)
         return top_row + len(rows)  # last data row
 
-    def ar_bar(ws, header_row, last_row, cols, title="Total AR (ranked)"):
+    def ar_bar(ws, header_row, last_row, cols, title="Total AR (ranked)", chart_key=None):
         if last_row <= header_row:
             return
         keys = [k for k, _l, _ki in cols]
         kinds = [ki for _k, _l, ki in cols]
         cat_col = (kinds.index("text") + 1) if "text" in kinds else 1
-        val_key = next((k for k in ("open", "deductions_resolved_mtd") if k in keys), None)
+        val_key = chart_key if chart_key in keys else next(
+            (k for k in ("open", "deductions_resolved_mtd") if k in keys), None)
+        if chart_key in keys and title == "Total AR (ranked)":
+            title = next(lbl for k, lbl, _ki in cols if k == chart_key)
         val_col = (keys.index(val_key) + 1) if val_key else cat_col + 1
         if val_key == "deductions_resolved_mtd" and title == "Total AR (ranked)":
             title = "Deductions resolved, month to date"
@@ -1921,15 +2210,15 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         chart.legend = None
         ws.add_chart(chart, f"{get_column_letter(len(cols) + 2)}{header_row}")
 
-    def dim_sheet(name, rows, cols):
+    def dim_sheet(name, rows, cols, chart_key=None, note=None):
         if not rows:
             return
         ws = wb.create_sheet(name[:31])
         ws.cell(1, 1, f"{company} — {name}").font = title_font
-        ws.cell(2, 1, f"As of {as_of} · figures in {cur}").font = sub_font
+        ws.cell(2, 1, note or f"As of {as_of} · figures in {cur}").font = sub_font
         last = write_table(ws, 4, cols, rows)
         ws.freeze_panes = ws.cell(5, 1)
-        ar_bar(ws, 4, last, cols)
+        ar_bar(ws, 4, last, cols, chart_key=chart_key)
 
     # ---- Executive summary sheet (first): narrative + key ratios + AR movement + attention
     ins = report.get("insights") or {}
@@ -1953,7 +2242,15 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
               ("Top-5 concentration", ratio.get("top5_pct"), pct_fmt),
               ("Deductions cleared %", ratio.get("resolved_pct"), pct_fmt),
               ("Open accounts", ratio.get("accounts"), int_fmt),
-              ("Customers", ratio.get("customers"), int_fmt)]
+              ("Customers", ratio.get("customers"), int_fmt),
+              ("Collected (MTD)", ratio.get("collected_mtd"), money_fmt),
+              ("Collected from past due (MTD)", ratio.get("collected_pastdue_mtd"), money_fmt),
+              ("Deductions resolved (MTD)", ratio.get("deductions_resolved_mtd"), money_fmt)]
+        if report.get("has_ptp"):
+            pk0 = report.get("ptp") or {}
+            kf += [("Promised to pay", pk0.get("total", ratio.get("ptp")), money_fmt),
+                   ("Promised · not yet due", pk0.get("current"), money_fmt),
+                   ("Promised · already past due", pk0.get("past_due"), money_fmt)]
         for lbl, val, f in kf:
             xs.cell(r, 1, lbl)
             c = xs.cell(r, 2, val if isinstance(val, (int, float)) else None)
@@ -2084,6 +2381,37 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         dim_sheet("By plant", report.get("plants", []), lead("Plant"))
     if report.get("has_customer_group"):
         dim_sheet("By customer group", report.get("customer_groups", []), lead("Customer group"))
+    co = report.get("collections") or {}
+    if co:
+        ck = co.get("kpis", {})
+        dim_sheet("Collections by bucket", co.get("by_bucket", []), _COLS_BUCKET, chart_key="amount",
+                  note=f"Collected this month by the aging bucket the item was in · {int(ck.get('collected_mtd') or 0):,} "
+                       f"{cur} collected, {int(ck.get('collected_pastdue_mtd') or 0):,} from past due")
+        for d in co.get("dims", []):
+            dim_sheet(f"Collected by {d['label']}", d["rows"], _cols_named(d["label"], _COLS_COLLECT),
+                      chart_key="collected_mtd")
+        dim_sheet("Collected by customer", co.get("customers", []), _cols_named("Customer", _COLS_COLLECT),
+                  chart_key="collected_mtd")
+    di = report.get("disputes") or {}
+    if di:
+        dk = di.get("kpis", {})
+        note = (f"Resolved this month {int(dk.get('resolved_mtd') or 0):,} {cur} · still open "
+                f"{int(dk.get('deductions') or 0):,} · new this month {int(dk.get('new_mtd') or 0):,}")
+        dim_sheet("Disputes by reason", di.get("reasons", []), _COLS_REASON_FULL,
+                  chart_key="deductions_resolved_mtd", note=note)
+        dim_sheet("Open deductions by bucket", di.get("open_by_bucket", []), _COLS_BUCKET, chart_key="amount")
+        for d in di.get("dims", []):
+            dim_sheet(f"Disputes by {d['label']}", d["rows"], _cols_named(d["label"], _COLS_DISP_GROUP),
+                      chart_key="deductions_resolved_mtd")
+        dim_sheet("Disputes by customer", di.get("customers", []), _cols_named("Customer", _COLS_DISP_GROUP),
+                  chart_key="deductions")
+    pk = report.get("ptp") or {}
+    if report.get("has_ptp") and pk.get("by_bucket"):
+        dim_sheet("PTP by bucket", pk["by_bucket"], _COLS_PTP_BUCKET, chart_key="amount",
+                  note=f"Promised to pay {int(pk.get('total') or 0):,} {cur} · not yet due {int(pk.get('current') or 0):,}"
+                       f" · already past due {int(pk.get('past_due') or 0):,}")
+        pcols, prows_a = ptp_analyst_layout(pk)
+        dim_sheet("PTP by analyst & bucket", prows_a, pcols, chart_key="amount")
     dim_sheet("Top 5 customers", report.get("top_customers", []), lead("Customer"))
     dim_sheet("Top customers", report.get("customers", []), lead("Customer"))
     ptp_items = report.get("ptp_items") or []

@@ -6,6 +6,7 @@ import io
 import json
 
 import pandas as pd
+import pytest
 
 from closeloop.sample_data import generate_analyst_map, generate_ar
 
@@ -437,6 +438,61 @@ def test_exports_rank_analysts_the_contest_way(demo_ws, client):
     col = head.index("% of portfolio collected from past due (MTD)")
     rates = [row[col].value for row in ws.iter_rows(min_row=5) if row[col].value is not None]
     assert rates and rates == sorted(rates, reverse=True)
+
+
+def test_leader_collections_disputes_and_ptp_by_bucket_add_up(demo_ws, client):
+    wid = demo_ws["id"]
+    L = client.get(f"/api/workspaces/{wid}/leaders").json()
+    ov = L["overall"]
+    # promise to pay: the bucket split covers every promise, and current + past due = total
+    p = L["ptp"]
+    assert p["total"] > 0 and abs(sum(b["amount"] for b in p["by_bucket"]) - p["total"]) < 0.01
+    assert abs(p["current"] + p["past_due"] - p["total"]) < 0.01
+    assert abs(sum(a["amount"] for a in p["by_analyst"]) - p["total"]) < 0.01
+    assert abs(p["total"] - ov["ptp"]) < 0.01
+    assert all(b["when"] for b in p["by_bucket"])
+    assert any(b["is_current"] for b in p["by_bucket"]) and any(not b["is_current"] for b in p["by_bucket"])
+    # collections: every breakdown and the bucket split tie to the month-to-date total
+    co = L["collections"]
+    mtd = co["kpis"]["collected_mtd"]
+    assert mtd == ov["collected_mtd"] > 0
+    assert abs(sum(b["amount"] for b in co["by_bucket"]) - mtd) < 0.5
+    keys = {d["key"] for d in co["dims"]}
+    assert {"region", "plant", "credit_analyst"} <= keys
+    for d in co["dims"]:
+        assert abs(sum(r["collected_mtd"] for r in d["rows"]) - mtd) < 0.5, d["key"]
+        vals = [r["collected_mtd"] for r in d["rows"]]
+        assert vals == sorted(vals, reverse=True)
+    assert co["days"][-1]["collected_mtd"] == pytest.approx(mtd)
+    # disputes: deduction figures only, analysts ranked by % resolved, reasons tie to the totals
+    di = L["disputes"]
+    k = di["kpis"]
+    assert k["resolved_mtd"] == pytest.approx(ov["deductions_resolved_mtd"])
+    assert k["deductions"] == pytest.approx(ov["deductions"])
+    assert k["new_mtd"] == pytest.approx(max(0.0, k["deductions"] - k["opening"] + k["resolved_mtd"]))
+    assert sum(r["deductions_resolved_mtd"] for r in di["reasons"]) == pytest.approx(k["resolved_mtd"], abs=0.5)
+    assert sum(r["deductions"] for r in di["reasons"]) == pytest.approx(k["deductions"], abs=0.5)
+    rates = [a["deductions_resolved_pct_mtd"] for a in di["analysts"]]
+    assert rates == sorted(rates, reverse=True)
+    # the summary narrative mentions the promises, and the overview payload carries the same split
+    assert any("promised to pay" in b["text"] for b in L["insights"]["narrative"]["bullets"])
+    rep = client.get(f"/api/workspaces/{wid}/report").json()
+    assert rep["ptp"]["total"] == pytest.approx(p["total"])
+    # exports carry all three
+    html = client.get(f"/api/workspaces/{wid}/export.html").text
+    for t in ("Collections — month to date", "Disputes — deductions", "when it should be collected",
+              "Promised · not yet due"):
+        assert t in html
+    import io
+
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"/api/workspaces/{wid}/export.xlsx").content))
+    for name in ("Collections by bucket", "Collected by Region", "Disputes by reason", "PTP by bucket",
+                 "PTP by analyst & bucket"):
+        assert name in wb.sheetnames
+    es = wb["Executive summary"]
+    labels = {es.cell(r, 1).value: es.cell(r, 2).value for r in range(1, 40)}
+    assert labels.get("Promised to pay") == pytest.approx(p["total"])
 
 
 def test_cached_views_never_serve_stale_numbers(demo_ws, client):

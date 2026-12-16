@@ -546,7 +546,8 @@ function whyCloseLoop() {
 
 /* ------------------------------------------------------------------ report shell */
 const TABS = [
-  ["overview", "Overview"], ["month", "Month trend"], ["analysts", "Analyst contest"], ["breakdown", "Breakdown"],
+  ["overview", "Overview"], ["month", "Month trend"], ["collections", "Collections"], ["disputes", "Disputes"],
+  ["analysts", "Analyst contest"], ["breakdown", "Breakdown"],
   ["leaders", "Leaders"],
   ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
@@ -646,7 +647,7 @@ function panelStale(seq) { return seq !== PANEL_SEQ; }
 function renderPanel() {
   resetDrill();   // chart marks re-stamp their data-drill indices on each render
   PANEL_SEQ++;
-  const fn = { overview: panelOverview, month: panelMonth, analysts: panelAnalysts, breakdown: panelBreakdown, leaders: panelLeaders,
+  const fn = { overview: panelOverview, month: panelMonth, collections: panelCollections, disputes: panelDisputes, analysts: panelAnalysts, breakdown: panelBreakdown, leaders: panelLeaders,
     customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
 }
@@ -772,7 +773,7 @@ function ptpCard(r) {
   const table = `<table class="data-table"><thead><tr>
       <th class="l">Customer</th><th class="l">Credit analyst</th><th>Promised</th><th class="l">Aging</th><th class="l">Status</th>
     </tr></thead><tbody>${rows}</tbody></table>`;
-  const charts = `<div class="grid-2">
+  const charts = ptpBucketBlock(r.ptp) + `<div class="grid-2e">
       <div><div class="sub-h">By ${esc(dimLabel(state.dimension))}</div>${hbars(byDim, { value: "ptp", color: C_COLLECT, top: 6, drill: (row) => dimDrill(row, state.dimension) })}</div>
       <div><div class="sub-h">By customer</div>${hbars(byCust, { value: "ptp", color: C_AR, top: 6, drill: (row) => dimDrill(row, "customer") })}</div>
     </div>`;
@@ -816,7 +817,7 @@ function panelOverview() {
       ${kpi("Collected (MTD)", money(t.collected_mtd || 0), `<span class="delta-ctx">${money(t.collected_pastdue_mtd || 0, { compact: true })} past due · ${esc(monthLabel(t.month))} to date</span>`)}
       ${kpi("Baseline target", money(t.target), t.attainment != null ? `<span class="delta ${t.attainment >= 1 ? "good" : "bad"}">${pct(t.attainment)} attained</span>` : "")}
       ${kpi("Deductions open", money(t.deductions), `<span class="delta-ctx">${money(t.deductions_resolved, { compact: true })} resolved today</span>`)}
-      ${r.has_ptp ? kpi("Promised to pay", money(t.ptp), `<span class="delta-ctx">${num(t.ptp_accounts)} account${t.ptp_accounts === 1 ? "" : "s"} committed</span>`) : ""}
+      ${r.has_ptp ? kpi("Promised to pay", money(t.ptp), `<span class="delta-ctx">${num(t.ptp_accounts)} item${t.ptp_accounts === 1 ? "" : "s"}${r.ptp ? ` · ${money(r.ptp.current || 0, { compact: true })} not yet due · ${money(r.ptp.past_due || 0, { compact: true })} past due` : ""}</span>`) : ""}
       ${kpi("Customers", num(t.customers), `<span class="delta-ctx">${num(t.accounts)} open items</span>`)}
       ${kpi("Analysts", num(t.groups), `<span class="delta-ctx">in this book</span>`)}
     </div>
@@ -1029,6 +1030,180 @@ async function panelLeaders() {
     ${section("Plant", "Plant", L.plants, "open", "plant")}
     ${reasons}`;
   $("#ld-export", panel).onclick = () => exportXlsx();
+}
+
+/* ------------------------------------------------------------------ promise to pay by aging bucket
+   A promise sitting in "Current" should land by its due date; one 90+ days late is at risk. Splitting
+   the promised amount by bucket tells a leader when the cash should actually arrive. */
+function ptpBucketBlock(p, { title = "Promise to pay by aging bucket — when it should be collected" } = {}) {
+  if (!p || !(p.total > 0)) return "";
+  const rows = (p.by_bucket || []).map((b) => ({ ...b, name: b.bucket }));
+  const tbl = `<table class="data-table"><thead><tr><th class="l">Aging bucket</th><th>Promised</th><th>Share</th>
+      <th>Items</th><th>Customers</th><th class="l">When it should be collected</th></tr></thead><tbody>${rows.map((b) => `<tr>
+      <td class="l strong">${esc(b.bucket)}</td><td>${money(b.amount)}</td><td>${b.share == null ? "—" : pct(b.share)}</td>
+      <td>${num(b.accounts)}</td><td>${num(b.customers)}</td>
+      <td class="l"><span class="when ${b.is_current ? "ok" : "late"}">${esc(b.when)}</span></td></tr>`).join("")}</tbody></table>`;
+  return `<div class="sub-h">${esc(title)}</div>
+    <div class="grid-2e"><div>${hbars(rows, { value: "amount", top: 10, color: C_COLLECT })}</div>
+      <div class="ptp-split">
+        <div><span class="muted">Not yet due</span><b>${money(p.current)}</b></div>
+        <div><span class="muted">Already past due</span><b>${money(p.past_due)}</b></div>
+        <div><span class="muted">Items · customers</span><b>${num(p.accounts)} · ${num(p.customers)}</b></div>
+      </div></div>
+    <div class="table-wrap">${tbl}</div>`;
+}
+function ptpAnalystTable(p) {
+  const bks = p.buckets || [];
+  const head = `<th class="l">Credit analyst</th><th>Promised</th><th>Not yet due</th><th>Past due</th><th>Items</th>` +
+    bks.map((b) => `<th>${esc(b)}</th>`).join("");
+  const body = (p.by_analyst || []).map((a) => `<tr><td class="l strong">${esc(a.name)}</td><td>${money(a.amount)}</td>
+      <td>${money(a.current)}</td><td>${money(a.past_due)}</td><td>${num(a.accounts)}</td>` +
+    bks.map((b) => `<td>${a.by_bucket[b] ? money(a.by_bucket[b]) : "—"}</td>`).join("") + `</tr>`).join("");
+  return `<table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+/* ------------------------------------------------------------------ leader view: collections
+   Everything about this month's cash: how much, how much from past due, which aging buckets it came
+   from, and which regions / plants / analysts / customers brought it in — plus what is promised next. */
+const COLS_COLLECT = [
+  ["collected_mtd", "Collected (MTD)", "money"], ["share_mtd", "Share of month", "pct"],
+  ["collected_pastdue_mtd", "From past due (MTD)", "money"], ["collected", "Collected (day)", "money"],
+  ["collected_vs_prior", "vs last day", "delta"], ["open", "Total AR now", "money"], ["past_due", "Past due now", "money"],
+  ["pastdue_collected_pct_mtd", "% of portfolio collected from past due (MTD)", "pct"], ["ptp", "Promised to pay", "money"],
+];
+async function panelCollections() {
+  const seq = PANEL_SEQ;
+  const panel = $("#panel");
+  panel.innerHTML = `<p class="muted">Loading collections…</p>`;
+  let L;
+  try { L = await fetchLeaders(); }
+  catch (e) { if (panelStale(seq)) return; panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  if (panelStale(seq)) return;
+  state.leaderCache = L;
+  const C = L.collections || {}, k = C.kpis || {}, p = L.ptp || {};
+  const mon = monthLabel((L.month || {}).month || (L.as_of || "").slice(0, 7));
+  const dayLbl = esc((L.period_labels && L.period_labels[L.as_of]) || L.as_of);
+  const buckets = (C.by_bucket || []).map((b) => ({ ...b, name: b.bucket }));
+  const section = (d) => tableCard(`Collected by ${esc(d.label.toLowerCase())}`,
+    `Who brought in this month's cash. Click for the full table (share of month, past due, day, promises).`,
+    hbars(d.rows, { value: "collected_mtd", top: 12, color: C_COLLECT, drill: (row) => dimDrill(row, d.key) }),
+    leaderTable(d.rows, d.label, COLS_COLLECT, { rank: true }), { count: d.rows.length });
+  const pairs = [];
+  const dims = C.dims || [];
+  for (let i = 0; i < dims.length; i += 2) pairs.push(`<div class="grid-2e">${section(dims[i])}${dims[i + 1] ? section(dims[i + 1]) : ""}</div>`);
+
+  panel.innerHTML = `
+    <div class="setup-row" style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+      <div class="sub">Collections in <b>${esc(mon)}</b> · ${num(k.days || 0)} day(s) uploaded · as of <b>${dayLbl}</b></div>
+      <a class="link-btn" id="co-export">Export the collections report ›</a>
+    </div>
+    <div class="kpis">
+      ${kpi("Collected this month", money(k.collected_mtd || 0), `<span class="delta-ctx">${money(k.collected_pastdue_mtd || 0, { compact: true })} from past due${k.pastdue_share_mtd != null ? ` (${pct(k.pastdue_share_mtd)})` : ""}</span>`)}
+      ${kpi("Collected today", money(k.collected || 0), `<span class="delta-ctx">${money(k.collected_pastdue || 0, { compact: true })} from past due</span>`)}
+      ${kpi("Past due collected vs book", k.pastdue_collected_pct_mtd == null ? "—" : pct(k.pastdue_collected_pct_mtd), `<span class="delta-ctx">of the ${money(k.opening_open || 0, { compact: true })} book at month start</span>`)}
+      ${kpi("Past due still open", money(k.past_due || 0), `<span class="delta-ctx">of ${money(k.open || 0, { compact: true })} Total AR</span>`)}
+      ${L.has_ptp ? kpi("Promised to pay", money(p.total || 0), `<span class="delta-ctx">${money(p.current || 0, { compact: true })} not yet due · ${money(p.past_due || 0, { compact: true })} past due</span>`) : ""}
+      ${kpi("Customers who paid", num(k.paying_customers || 0), `<span class="delta-ctx">this month</span>`)}
+    </div>
+    <div class="grid-2e">
+      <div class="card"><div class="card-head"><h3>Collected by day and month to date</h3></div>
+        ${lineChart(C.days || [], [{ key: "collected_mtd", label: "Collected (MTD)", color: C_COLLECT }, { key: "collected", label: "Collected (day)", color: C_AR }])}</div>
+      ${tableCard("Where the cash came from — aging bucket",
+        "Which buckets this month's collections cleared. Click for the table.",
+        hbars(buckets, { value: "amount", top: 10, color: C_COLLECT }),
+        `<table class="data-table"><thead><tr><th class="l">Aging bucket</th><th>Collected (MTD)</th><th>Share</th></tr></thead><tbody>${buckets.map((b) =>
+          `<tr><td class="l strong">${esc(b.bucket)}</td><td>${money(b.amount)}</td><td>${b.share == null ? "—" : pct(b.share)}</td></tr>`).join("")}</tbody></table>`,
+        { count: buckets.length })}
+    </div>
+    ${pairs.join("")}
+    ${tableCard("Customers who paid the most this month", "Top 15 by collected month to date. Click for the table.",
+      `<div class="grid-2e"><div><div class="sub-h">Collected this month</div>${hbars(C.customers || [], { value: "collected_mtd", top: 10, color: C_COLLECT, drill: (row) => dimDrill(row, "customer") })}</div>
+        <div><div class="sub-h">Of which from past due</div>${hbars((C.customers || []).slice().sort((a, b) => b.collected_pastdue_mtd - a.collected_pastdue_mtd), { value: "collected_pastdue_mtd", top: 10, color: C_AR, drill: (row) => dimDrill(row, "customer") })}</div></div>`,
+      leaderTable(C.customers || [], "Customer", COLS_COLLECT, { rank: true }), { count: (C.customers || []).length })}
+    ${L.has_ptp ? `<div class="sect-label">What's promised next</div>
+      ${tableCard(`Promise to pay <span class="ptp-sum">${money(p.total || 0)}</span>`,
+        "Split by aging bucket, so you can see when it should turn into cash. Click for each credit analyst's promises by bucket.",
+        ptpBucketBlock(p, { title: "By aging bucket" }) || `<p class="muted">No open promises to pay right now.</p>`,
+        ptpAnalystTable(p), { count: (p.by_analyst || []).length, cls: "ptp-bucket-card" })}` : ""}`;
+  $("#co-export", panel).onclick = () => exportXlsx();
+}
+
+/* ------------------------------------------------------------------ leader view: disputes
+   Deductions only: what is open, what the dispute team cleared (day and month), on which reasons,
+   customers and plants, how old the open ones are, and how each dispute analyst is doing. */
+const COLS_DISP_GROUP = [
+  ["deductions_resolved_mtd", "Resolved (MTD)", "money"], ["deductions_resolved", "Resolved (day)", "money"],
+  ["deductions", "Still open", "money"], ["deductions_vs_prior", "Open vs last day", "delta"],
+  ["deductions_vs_start", "Open vs month start", "delta"],
+  ["deductions_resolved_pct_mtd", "% resolved (MTD)", "pct"], ["customers", "Customers", "int"],
+];
+const COLS_REASON_FULL = [
+  ["deductions_resolved_mtd", "Resolved (MTD)", "money"], ["deductions_resolved", "Resolved (day)", "money"],
+  ["deductions", "Still open", "money"], ["items", "Open items", "int"],
+  ["deductions_resolved_pct_mtd", "% resolved (MTD)", "pct"],
+];
+async function panelDisputes() {
+  const seq = PANEL_SEQ;
+  const panel = $("#panel");
+  panel.innerHTML = `<p class="muted">Loading disputes…</p>`;
+  let L;
+  try { L = await fetchLeaders(); }
+  catch (e) { if (panelStale(seq)) return; panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  if (panelStale(seq)) return;
+  state.leaderCache = L;
+  const D = L.disputes || {}, k = D.kpis || {};
+  const mon = monthLabel((L.month || {}).month || (L.as_of || "").slice(0, 7));
+  const dayLbl = esc((L.period_labels && L.period_labels[L.as_of]) || L.as_of);
+  const rate = (v) => v == null ? "—" : pct(v);
+  const analysts = D.analysts || [];
+  const section = (d) => tableCard(`Deductions by ${esc(d.label.toLowerCase())}`,
+    "Cleared this month and still open. Click for the full table.",
+    `<div class="sub-h">Resolved this month</div>${hbars(d.rows, { value: "deductions_resolved_mtd", top: 10, color: C_COLLECT, drill: (row) => dimDrill(row, d.key) })}`,
+    leaderTable(d.rows, d.label, COLS_DISP_GROUP, { rank: true }), { count: d.rows.length });
+  const dims = D.dims || [];
+  const pairs = [];
+  for (let i = 0; i < dims.length; i += 2) pairs.push(`<div class="grid-2e">${section(dims[i])}${dims[i + 1] ? section(dims[i + 1]) : ""}</div>`);
+  const openB = (D.open_by_bucket || []).map((b) => ({ ...b, name: b.bucket }));
+  const reasons = D.reasons || [];
+
+  panel.innerHTML = `
+    <div class="setup-row" style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+      <div class="sub">Deductions in <b>${esc(mon)}</b> · ${num(k.days || 0)} day(s) uploaded · as of <b>${dayLbl}</b></div>
+      <a class="link-btn" id="di-export">Export the disputes report ›</a>
+    </div>
+    <div class="kpis">
+      ${kpi("Resolved this month", money(k.resolved_mtd || 0), `<span class="delta-ctx">${money(k.resolved || 0, { compact: true })} today</span>`)}
+      ${kpi("% of deductions resolved", rate(k.resolved_pct_mtd), `<span class="delta-ctx">resolved ÷ (resolved + still open)</span>`)}
+      ${kpi("Still open", money(k.deductions || 0), `<span class="delta-ctx">${num(k.items || 0)} items · ${num(k.customers || 0)} customers</span>`)}
+      ${kpi("New this month", money(k.new_mtd || 0), `<span class="delta-ctx">raised since month start</span>`)}
+      ${kpi("Open at month start", money(k.opening || 0))}
+    </div>
+    <div class="grid-2e">
+      <div class="card"><div class="card-head"><h3>Deductions resolved and still open, by day</h3></div>
+        ${lineChart(D.days || [], [{ key: "deductions_resolved_mtd", label: "Resolved (MTD)", color: C_COLLECT }, { key: "deductions", label: "Still open", color: C_PASTDUE }])}</div>
+      ${tableCard("How old the open deductions are", "Open deductions by aging bucket. Click for the table.",
+        hbars(openB, { value: "amount", top: 10, color: C_PASTDUE }),
+        `<table class="data-table"><thead><tr><th class="l">Aging bucket</th><th>Still open</th><th>Share</th></tr></thead><tbody>${openB.map((b) =>
+          `<tr><td class="l strong">${esc(b.bucket)}</td><td>${money(b.amount)}</td><td>${b.share == null ? "—" : pct(b.share)}</td></tr>`).join("")}</tbody></table>`,
+        { count: openB.length })}
+    </div>
+    ${analysts.length ? `<div class="sect-label">Dispute analysts — ranked by % of deductions resolved this month</div>
+      ${tableCard("Dispute analysts", "Resolved this month ÷ (resolved this month + still open). Click for the full table.",
+        `<div class="grid-2e"><div><div class="sub-h">% resolved this month</div>${hbars(analysts, { value: "deductions_resolved_pct_mtd", fmt: rate, top: 12, color: C_COLLECT, drill: (row) => dimDrill(row, "dispute_analyst") })}</div>
+          <div><div class="sub-h">Still open</div>${hbars(analysts, { value: "deductions", top: 12, color: C_PASTDUE, drill: (row) => dimDrill(row, "dispute_analyst") })}</div></div>`,
+        leaderTable(analysts, "Dispute analyst", COLS_DISP_GROUP, { rank: true }), { count: analysts.length })}` : ""}
+    ${reasons.length ? tableCard("By deduction reason", D.has_reason
+        ? "What kind of deductions were cleared and what is still open. Click for the table."
+        : "Map the reason / deduction code column under Columns & rules to split this by reason.",
+      `<div class="grid-2e"><div><div class="sub-h">Resolved this month</div>${hbars(reasons, { value: "deductions_resolved_mtd", top: 10, color: C_COLLECT })}</div>
+        <div><div class="sub-h">Still open</div>${hbars(reasons.slice().sort((a, b) => b.deductions - a.deductions), { value: "deductions", top: 10, color: C_PASTDUE })}</div></div>`,
+      leaderTable(reasons, "Deduction reason", COLS_REASON_FULL), { count: reasons.length }) : ""}
+    ${pairs.join("")}
+    ${tableCard("Customers with the most deductions", "Top 15 by resolved this month, then still open. Click for the table.",
+      `<div class="grid-2e"><div><div class="sub-h">Resolved this month</div>${hbars((D.customers || []).filter((c) => c.deductions_resolved_mtd > 0), { value: "deductions_resolved_mtd", top: 10, color: C_COLLECT, drill: (row) => dimDrill(row, "customer") })}</div>
+        <div><div class="sub-h">Still open</div>${hbars((D.customers || []).filter((c) => c.deductions > 0).sort((a, b) => b.deductions - a.deductions), { value: "deductions", top: 10, color: C_PASTDUE, drill: (row) => dimDrill(row, "customer") })}</div></div>`,
+      leaderTable(D.customers || [], "Customer", COLS_DISP_GROUP, { rank: true }), { count: (D.customers || []).length })}`;
+  $("#di-export", panel).onclick = () => exportXlsx();
 }
 
 /* ------------------------------------------------------------------ breakdown

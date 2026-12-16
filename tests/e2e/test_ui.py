@@ -81,7 +81,8 @@ def test_full_walkthrough(page, server):
     # shows only the charts; clicking the card opens every line item in a full table
     assert page.locator(".ptp-card").count() == 1
     assert page.locator(".ptp-card .hchart svg").count() >= 1
-    assert page.locator(".ptp-card tbody tr").count() == 0      # no table on the dashboard itself
+    assert page.locator(".ptp-card .ptp-tag").count() == 0      # item list is not on the dashboard itself
+    assert page.locator(".ptp-card th", has_text="When it should be collected").count() == 1
     page.locator(".ptp-card [data-table]").click()
     page.wait_for_selector("#drill:not([hidden]) .drill-panel.wide")
     assert page.locator(".drill-panel.wide tbody tr").count() >= 1
@@ -111,6 +112,27 @@ def test_full_walkthrough(page, server):
     page.wait_for_selector("#drill:not([hidden]) .drill-panel.wide")
     assert page.locator(".drill-panel.wide th", has_text="vs month start").count() >= 1
     assert page.locator(".drill-panel.wide th", has_text="vs last day").count() >= 1
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#drill:not([hidden])", state="detached")
+
+    # Collections (leader view): where the month's cash came from, plus promise to pay by bucket
+    page.click('#tabs button[data-tab="collections"]')
+    page.wait_for_selector("#co-export")
+    kl = page.locator(".kpi-label").all_inner_texts()
+    assert "Collected this month" in kl and "Promised to pay" in kl
+    assert page.locator("#panel .table-card").count() >= 4
+    assert page.locator("#panel th", has_text="When it should be collected").count() == 1
+    assert page.locator("#panel .when").count() >= 2
+
+    # Disputes (leader view): deductions only
+    page.click('#tabs button[data-tab="disputes"]')
+    page.wait_for_selector("#di-export")
+    kl = page.locator(".kpi-label").all_inner_texts()
+    assert "Resolved this month" in kl and "Still open" in kl
+    assert not any("Collected" in x for x in kl)
+    page.locator("#panel .table-card [data-table]").first.click()
+    page.wait_for_selector("#drill:not([hidden]) .drill-panel.wide")
+    assert page.locator(".drill-panel.wide tbody tr").count() >= 1
     page.keyboard.press("Escape")
     page.wait_for_selector("#drill:not([hidden])", state="detached")
 
