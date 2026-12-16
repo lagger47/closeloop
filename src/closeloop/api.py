@@ -12,7 +12,9 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -29,6 +31,8 @@ WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 25 * 1024 * 1024
 PARSE_CACHE_MAX = 40          # raw parsed frames kept in memory (≈ one busy portfolio's history)
 PREP_CACHE_MAX = 8            # prepared engine states (tidy frames + day-on-day diffs) per process
+DAY_CACHE_MAX = 400           # per-day parsed frames + per-pair diffs reused across rebuilds
+RESULT_CACHE_MAX = 200        # finished JSON responses (one per view a user has opened)
 SCAN_INTERVAL = max(15, int(os.environ.get("CLOSELOOP_SCAN_SECS", "120")))   # auto-import poll period
 SEEN_MAX = 500                # bound the per-workspace "already ingested" signature set
 
@@ -106,6 +110,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if not os.environ.get("CLOSELOOP_NO_WATCHER"):
             threading.Thread(target=_watch_loop, args=(stop,), daemon=True,
                              name="closeloop-autoimport").start()
+        # Warm-up: build each portfolio's opening views in the background right after launch, so the
+        # first screen the user opens is already computed instead of starting from cold.
+        if not os.environ.get("CLOSELOOP_NO_WARMUP"):
+            threading.Thread(target=_warmup, daemon=True, name="closeloop-warmup").start()
         yield
         stop.set()
 
@@ -115,6 +123,69 @@ def create_app(db_path: str | None = None) -> FastAPI:
     app.state.store = store
     app.state.parse_cache = {}
     app.state.prep_cache = {}
+    app.state.day_cache = {}
+    app.state.result_cache = {}
+    app.state.prep_locks = {}
+    _locks_guard = threading.Lock()
+
+    def prep_lock(wid: str) -> threading.Lock:
+        with _locks_guard:
+            return app.state.prep_locks.setdefault(wid, threading.Lock())
+
+    # Parsed copies of each stored day, kept next to the database so a relaunch skips re-reading the
+    # CSV/Excel files (the slowest part of a cold start). Written and read only by this app.
+    disk_cache = None if db_path == ":memory:" else Path(db_path).resolve().parent / (Path(db_path).name + ".cache")
+
+    def _disk_name(wid: str, ds: dict) -> str:
+        raw = f"{wid}|{ds['period']}|{ds['uploaded_at']}|{ds['filename']}|{pd.__version__}"
+        return hashlib.sha1(raw.encode()).hexdigest() + ".pkl"  # noqa: S324
+
+    def disk_get(wid: str, ds: dict):
+        if disk_cache is None:
+            return None
+        f = disk_cache / _disk_name(wid, ds)
+        if not f.is_file():
+            return None
+        try:
+            return pd.read_pickle(f)  # noqa: S301 — our own cache file, written below
+        except Exception:
+            f.unlink(missing_ok=True)
+            return None
+
+    def disk_put(wid: str, ds: dict, value) -> None:
+        if disk_cache is None:
+            return
+        try:
+            disk_cache.mkdir(parents=True, exist_ok=True)
+            tmp = disk_cache / (_disk_name(wid, ds) + ".tmp")
+            pd.to_pickle(value, tmp)
+            tmp.replace(disk_cache / _disk_name(wid, ds))
+        except Exception:                       # a cache that can't be written is just a slower load
+            logger.debug("disk cache write failed", exc_info=True)
+
+    def disk_prune() -> None:
+        """Drop cached copies of days that were replaced or deleted."""
+        if disk_cache is None or not disk_cache.is_dir():
+            return
+        keep = {_disk_name(ws["id"], m) for ws in store.list_workspaces() for m in store.list_snapshot_meta(ws["id"])}
+        for f in disk_cache.glob("*.pkl"):
+            if f.name not in keep:
+                f.unlink(missing_ok=True)
+
+    def _warmup() -> None:
+        try:
+            disk_prune()
+            for ws in store.list_workspaces():
+                if ws.get("latest_period"):
+                    try:
+                        for dim in ("credit_analyst", "region", "bu"):   # what the Overview opens
+                            build_cached(ws["id"], None, dim, None, None)
+                        leaders(ws["id"], None)
+                        portfolio()
+                    except Exception:
+                        logger.debug("warm-up skipped %s", ws["id"], exc_info=True)
+        except Exception:
+            logger.debug("warm-up failed", exc_info=True)
 
     # -------------------------------------------------------------- helpers
     def ws_or_404(wid: str) -> dict:
@@ -139,18 +210,26 @@ def create_app(db_path: str | None = None) -> FastAPI:
         snaps: list[tuple[str, object]] = []
         info_latest: dict | None = None
         cache = app.state.parse_cache
-        for ds in store.get_all_snapshots(wid):
+        for ds in store.list_snapshot_meta(wid):           # metadata only — no file bytes per click
             key = (wid, ds["period"], ds["uploaded_at"])
             hit = cache.get(key)
             if hit is None:
+                hit = disk_get(wid, ds)
+                if hit is not None:
+                    cache[key] = hit
+            if hit is None:
+                full = store.get_snapshot(wid, ds["period"])
+                if full is None:
+                    continue
                 try:
-                    df, info = builder.read_any(ds["content"], ds["filename"], sheet=ds["info"].get("sheet"))
+                    df, info = builder.read_any(full["content"], ds["filename"], sheet=ds["info"].get("sheet"))
                 except IngestError:
                     continue
                 if df.empty:
                     continue
                 hit = (df, info)
                 cache[key] = hit
+                disk_put(wid, ds, hit)
                 if len(cache) > PARSE_CACHE_MAX:      # bound memory: drop oldest entries
                     for stale in list(cache)[: len(cache) - PARSE_CACHE_MAX]:
                         cache.pop(stale, None)
@@ -203,8 +282,19 @@ def create_app(db_path: str | None = None) -> FastAPI:
         key = (wid, sig)
         cache = app.state.prep_cache
         hit = cache.get(key)
-        if hit is None:
-            hit = ar._prepare(snaps, mapping, amap)
+        if hit is not None:
+            return hit
+        with prep_lock(wid):                 # a click during warm-up waits for it, not a second build
+            hit = cache.get(key)
+            if hit is not None:
+                return hit
+            day_keys = {p["period"]: (wid, p["period"], p["uploaded_at"]) for p in store.list_snapshot_meta(wid)}
+            dc = app.state.day_cache
+            hit = ar._prepare(snaps, mapping, amap, day_cache=dc, day_keys=day_keys,
+                              cache_tag=(_sig(mapping), _sig(amap)))
+            if len(dc) > DAY_CACHE_MAX:
+                for stale in list(dc)[: len(dc) - DAY_CACHE_MAX]:
+                    dc.pop(stale, None)
             cache[key] = hit
             if len(cache) > PREP_CACHE_MAX:
                 for stale in list(cache)[: len(cache) - PREP_CACHE_MAX]:
@@ -232,6 +322,49 @@ def create_app(db_path: str | None = None) -> FastAPI:
                     raise HTTPException(422, f"unsupported filter op {op!r}")
                 out.append({"column": str(f["column"]), "op": op, "value": f.get("value")})
         return out or None
+
+    def state_sig(wid: str) -> str:
+        """Changes whenever anything a report depends on changes: a day uploaded/replaced/deleted,
+        the column mapping, the workspace settings (baseline, currency, …) or the analyst map."""
+        ws = store.get_workspace(wid)
+        am = store.get_analyst_map(wid) or {}
+        return _sig([[(m["period"], m["uploaded_at"]) for m in store.list_snapshot_meta(wid)],
+                     ws.get("column_map"), ws.get("settings"), ws.get("name"),
+                     am.get("updated_at"), am.get("rows")])
+
+    def day_key(wid: str, as_of: str | None) -> str | None:
+        """'No date' means the latest day — the same view the UI then re-requests with that date
+        spelled out — so both share one cache entry."""
+        if as_of:
+            return as_of
+        meta = store.list_snapshot_meta(wid)
+        return meta[-1]["period"] if meta else None
+
+    def cached_json(name: str, wid: str, params, producer) -> Response:
+        """Serve a finished view from memory when nothing it depends on has changed; otherwise build
+        it, encode it once and keep the bytes. Opening a tab, day or dimension a second time is then
+        instant instead of a full rebuild + JSON encode."""
+        key = (name, wid, state_sig(wid), _sig(params))
+        cache = app.state.result_cache
+        body = cache.get(key)
+        if body is None:
+            body = json.dumps(jsonable_encoder(producer()), separators=(",", ":")).encode()
+            cache[key] = body
+            if len(cache) > RESULT_CACHE_MAX:
+                for stale in list(cache)[: len(cache) - RESULT_CACHE_MAX]:
+                    cache.pop(stale, None)
+        return Response(content=body, media_type="application/json")
+
+    def cached_obj(name: str, wid: str, params, producer):
+        """Like cached_json but keeps the Python result (for exports and the portfolio cards)."""
+        key = ("obj", name, wid, state_sig(wid), _sig(params))
+        cache = app.state.result_cache
+        if key not in cache:
+            cache[key] = producer()
+            if len(cache) > RESULT_CACHE_MAX:
+                for stale in list(cache)[: len(cache) - RESULT_CACHE_MAX]:
+                    cache.pop(stale, None)
+        return cache[key]
 
     def build(wid: str, as_of: str | None, dimension: str | None, filters: list[dict] | None,
               top_n: int | None) -> dict:
@@ -383,11 +516,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
                     "pastdue_pct": None, "collected": None, "currency": ws["settings"].get("currency", "USD")}
             if ws["latest_period"]:
                 try:
-                    r = build(ws["id"], None, "credit_analyst", None, None)
-                    t = r["team"]
-                    card.update({"as_of": r["as_of"], "open": t["open"], "past_due": t["past_due"],
-                                 "pastdue_pct": t["pastdue_pct"], "collected": t["collected"],
-                                 "currency": r["workspace"]["currency"]})
+                    def card_numbers(wid=ws["id"]):
+                        r = build(wid, None, "credit_analyst", None, None)
+                        t = r["team"]
+                        return {"as_of": r["as_of"], "open": t["open"], "past_due": t["past_due"],
+                                "pastdue_pct": t["pastdue_pct"], "collected": t["collected"],
+                                "currency": r["workspace"]["currency"]}
+                    card.update(cached_obj("card", ws["id"], [], card_numbers))
                 except HTTPException:
                     pass
             out.append(card)
@@ -585,10 +720,20 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get("/api/workspaces/{wid}/report")
     def report(wid: str, as_of: str | None = None, dimension: str | None = None,
                filters: str | None = None, top_n: int | None = None):
-        return build(wid, as_of, dimension, parse_filters(filters), top_n)
+        ws_or_404(wid)
+        return build_cached(wid, as_of, dimension, parse_filters(filters), top_n)
+
+    def build_cached(wid: str, as_of: str | None, dimension: str | None, flt, top_n) -> Response:
+        return cached_json("report", wid, [day_key(wid, as_of), dimension or "credit_analyst", flt, top_n],
+                           lambda: build(wid, as_of, dimension, flt, top_n))
 
     @app.get("/api/workspaces/{wid}/analyst")
     def analyst_detail(wid: str, name: str, dimension: str = "credit_analyst", as_of: str | None = None):
+        ws_or_404(wid)
+        return cached_json("analyst", wid, [name, dimension, day_key(wid, as_of)],
+                           lambda: _analyst_detail(wid, name, dimension, as_of))
+
+    def _analyst_detail(wid: str, name: str, dimension: str, as_of: str | None):
         ws = ws_or_404(wid)
         snaps, info = snapshots(wid)
         if not snaps:
@@ -628,6 +773,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     def leadership(wid: str, as_of: str | None) -> tuple[dict, dict]:
         """Build the leadership pack (overall + analyst + customer-group, with trend) for export."""
+        ws_or_404(wid)
+        return cached_obj("leadership", wid, [day_key(wid, as_of)], lambda: _leadership(wid, as_of))
+
+    def _leadership(wid: str, as_of: str | None) -> tuple[dict, dict]:
         ws = ws_or_404(wid)
         snaps, info = snapshots(wid)
         if not snaps:
@@ -645,19 +794,50 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(422, str(exc)) from exc
         except Exception as exc:
             logger.exception("leadership export failed for %s", wid)
-            raise HTTPException(422, f"Couldn't build the report ({type(exc).__name__}). "
+            raise HTTPException(422, f"Couldn't build the report ({type(exc).__name__}: {exc}). "
                                      "Check the column mapping under Columns & rules.") from exc
         return ws, rep
+
+    @app.get("/api/workspaces/{wid}/breakdown")
+    def breakdown(wid: str, dimension: str = "credit_analyst", as_of: str | None = None,
+                  compare: str | None = None, filters: str | None = None):
+        """Any dimension with each figure's change vs the last day, the month start and a chosen day."""
+        ws_or_404(wid)
+        flt = parse_filters(filters)
+
+        def produce():
+            ws = ws_or_404(wid)
+            snaps, info = snapshots(wid)
+            if not snaps:
+                raise HTTPException(409, "Upload a daily global AR report first.")
+            mapping = mapping_for(ws, dict(snaps)[sorted(dict(snaps))[-1]], info)
+            amap = analyst_map(wid)
+            try:
+                prep = prepared(wid, snaps, mapping, amap)
+                res = ar.breakdown(snaps, mapping, amap, dimension=dimension, as_of=as_of, compare=compare,
+                                   filters=flt, baseline=ws["settings"].get("baseline"), prepared=prep)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except Exception as exc:
+                logger.exception("breakdown failed for %s", wid)
+                raise HTTPException(422, f"Couldn't build the breakdown ({type(exc).__name__}: {exc}).") from exc
+            res["currency"] = ws["settings"].get("currency", "USD")
+            res["period_labels"] = {p: period_label(p) for p in res["periods"]}
+            return res
+        return cached_json("breakdown", wid, [dimension, day_key(wid, as_of), compare, flt], produce)
 
     @app.get("/api/workspaces/{wid}/leaders")
     def leaders(wid: str, as_of: str | None = None):
         """The leader view (month trend, region/country/analyst/plant tables, top customers) as JSON —
         the same pack the exports carry, so the page and the downloads always agree."""
-        ws, rep = leadership(wid, as_of)
-        rep["currency"] = ws["settings"].get("currency", "USD")
-        rep["period_labels"] = {p: period_label(p) for p in rep["periods"]}
-        rep["workspace_name"] = ws.get("name")
-        return rep
+        ws_or_404(wid)
+
+        def produce():
+            ws, rep = leadership(wid, as_of)
+            return {**rep, "currency": ws["settings"].get("currency", "USD"),
+                    "period_labels": {p: period_label(p) for p in rep["periods"]},
+                    "workspace_name": ws.get("name")}
+        return cached_json("leaders", wid, [day_key(wid, as_of)], produce)
 
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):

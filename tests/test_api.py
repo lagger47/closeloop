@@ -391,3 +391,105 @@ def test_leaders_endpoint_carries_month_trend_regions_top5_and_deltas(demo_ws, c
     assert "Month trend" in html and "By region" in html and "Top 5 customers" in html
     book = client.get(f"/api/workspaces/{wid}/export.xlsx")
     assert book.status_code == 200 and len(book.content) > 1000
+
+
+def test_breakdown_endpoint_changes_vs_last_day_month_start_and_any_day(demo_ws, client):
+    wid = demo_ws["id"]
+    base = f"/api/workspaces/{wid}/breakdown"
+    b = client.get(f"{base}?dimension=credit_analyst").json()
+    periods = b["periods"]
+    assert b["as_of"] == periods[-1] and b["prior"] == periods[-2]
+    assert b["compare"] is None and b["rows"]
+    total = sum(r["open"] for r in b["rows"])
+    prior = client.get(f"{base}?dimension=credit_analyst&as_of={b['prior']}").json()
+    # the change vs last day adds up to the book's move between the two days
+    assert abs(sum(r["open_vs_prior"] for r in b["rows"]) - (total - sum(r["open"] for r in prior["rows"]))) < 0.02 * max(1, total)
+    for r in b["rows"]:
+        assert r["open_vs_compare"] is None
+        assert "collected_mtd" in r and "pastdue_collected_pct_mtd" in r and "deductions_resolved_pct_mtd" in r
+    # any earlier day can be the comparison
+    pick = periods[0]
+    c = client.get(f"{base}?dimension=region&compare={pick}").json()
+    assert c["compare"] == pick and c["dimension"] == "region"
+    then = {r["name"]: r for r in client.get(f"{base}?dimension=region&as_of={pick}").json()["rows"]}
+    for r in c["rows"]:
+        expect = r["open"] - (then[r["name"]]["open"] if r["name"] in then else 0.0)
+        assert abs(r["open_vs_compare"] - expect) < 0.01
+    # a bad compare day is ignored, a bad dimension falls back
+    assert client.get(f"{base}?compare=1999-01-01").json()["compare"] is None
+    assert client.get(f"{base}?dimension=nope").json()["dimension"] == "credit_analyst"
+
+
+def test_exports_rank_analysts_the_contest_way(demo_ws, client):
+    import io
+
+    import openpyxl
+    wid = demo_ws["id"]
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"/api/workspaces/{wid}/export.xlsx").content))
+    ws = wb["By dispute analyst"]
+    head = [c.value for c in ws[4]]
+    assert "% of deductions resolved (MTD)" in head and not any("Collected" in str(h) for h in head)
+    col = head.index("% of deductions resolved (MTD)")
+    rates = [row[col].value for row in ws.iter_rows(min_row=5) if row[col].value is not None]
+    assert rates and rates == sorted(rates, reverse=True)
+    ws = wb["By credit analyst"]
+    head = [c.value for c in ws[4]]
+    col = head.index("% of portfolio collected from past due (MTD)")
+    rates = [row[col].value for row in ws.iter_rows(min_row=5) if row[col].value is not None]
+    assert rates and rates == sorted(rates, reverse=True)
+
+
+def test_cached_views_never_serve_stale_numbers(demo_ws, client):
+    """Every input a report depends on must invalidate the cached view."""
+    wid = demo_ws["id"]
+    base = f"/api/workspaces/{wid}"
+
+    def team():
+        return client.get(f"{base}/report?dimension=credit_analyst").json()["team"]
+
+    first = team()
+    assert team() == first                                    # a repeat is served from cache, same numbers
+    periods = [p["period"] for p in client.get(f"{base}/periods").json()]
+
+    # 1. delete the latest day -> the report moves to the day before
+    assert client.delete(f"{base}/periods/{periods[-1]}").status_code == 204
+    after_delete = client.get(f"{base}/report?dimension=credit_analyst").json()
+    assert after_delete["as_of"] == periods[-2] and after_delete["team"]["open"] != first["open"]
+
+    # 2. upload it again -> back to the original figures
+    snaps = generate_ar()
+    d, df = snaps[-1]
+    r = client.post(f"{base}/upload", files={"file": (f"Global_AR_Report_{d}.csv", _csv(df), "text/csv")})
+    assert r.status_code == 200
+    assert team()["open"] == first["open"]
+
+    # 3. baseline (workspace settings) change -> the target changes
+    before = team()["target"]
+    ws = client.get(f"{base}").json()
+    client.patch(base, json={"settings": {"baseline": {**(ws["settings"].get("baseline") or {}),
+                                                         "basis": "open", "pct": 0.37}}})
+    assert team()["target"] != before
+
+    # 4. analyst map replaced -> the grouping changes
+    rows_before = {r["name"] for r in client.get(f"{base}/report?dimension=credit_analyst").json()["rows"]}
+    amap = generate_analyst_map()
+    amap["Credit Analyst"] = "Solo Analyst"
+    r = client.post(f"{base}/analysts/upload", files={"file": ("map.csv", _csv(amap), "text/csv")})
+    assert r.status_code == 200, r.text
+    rows_after = {r["name"] for r in client.get(f"{base}/report?dimension=credit_analyst").json()["rows"]}
+    assert rows_after != rows_before and "Solo Analyst" in rows_after
+
+
+def test_relaunch_reuses_the_on_disk_copies_with_identical_numbers(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from closeloop.api import create_app
+    db = str(tmp_path / "relaunch.db")
+    with TestClient(create_app(db)) as c1:
+        wid = c1.post("/api/demo").json()["id"]
+        first = c1.get(f"/api/workspaces/{wid}/leaders").json()
+    cache_dir = tmp_path / "relaunch.db.cache"
+    assert cache_dir.is_dir() and any(cache_dir.glob("*.pkl"))   # parsed copies written next to the db
+    with TestClient(create_app(db)) as c2:                         # a fresh process-level app
+        again = c2.get(f"/api/workspaces/{wid}/leaders").json()
+    assert again["overall"] == first["overall"] and again["month"] == first["month"]

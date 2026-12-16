@@ -14,6 +14,7 @@ import calendar
 import copy
 import csv
 import difflib
+import functools
 import io
 import math
 import re
@@ -86,13 +87,31 @@ def _to_float(v: object) -> float | None:
     return None
 
 
+def map_unique(s: pd.Series, fn) -> pd.Series:
+    """Run a Series->Series function on the distinct values of ``s`` only, then broadcast the result
+    back to every row. A daily AR export repeats the same few hundred labels (regions, buckets,
+    status text, analysts) across tens of thousands of rows, so per-cell Python work is done once per
+    label instead of once per row. Same values and dtype as ``fn(s)``."""
+    n = len(s)
+    if n < 512:
+        return fn(s)
+    try:
+        codes, uniq = pd.factorize(s, use_na_sentinel=False)
+    except TypeError:                       # unhashable cells: fall back to the plain pass
+        return fn(s)
+    if len(uniq) * 2 > n:                   # mostly distinct (e.g. document numbers): no gain
+        return fn(s)
+    res = fn(pd.Series(uniq, dtype=s.dtype if s.dtype != bool else object))
+    return pd.Series(res.array.take(codes), index=s.index, name=s.name)
+
+
 def _num(s: pd.Series) -> pd.Series:
     """Numeric series (NaN where blank or not a number). Fast path for already-numeric data."""
     fast = pd.to_numeric(s, errors="coerce")
-    todo = fast.isna() & s.map(lambda v: isinstance(v, str) and bool(v.strip()))
+    todo = fast.isna() & map_unique(s, lambda u: u.map(lambda v: isinstance(v, str) and bool(v.strip()))).astype(bool)
     if todo.any():
         fast = fast.astype("float64")
-        fast[todo] = s[todo].map(_pct_or_amount)
+        fast[todo] = map_unique(s[todo], lambda u: u.map(_pct_or_amount)).astype("float64")
     return fast.astype("float64").replace([np.inf, -np.inf], np.nan)
 
 
@@ -107,6 +126,10 @@ def _pct_or_amount(v: str) -> float:
 
 def _dates(s: pd.Series) -> pd.Series:
     """Datetime series from datetimes, Excel serials or date strings (NaT where unreadable)."""
+    return map_unique(s, _dates_all)
+
+
+def _dates_all(s: pd.Series) -> pd.Series:
     vals = []
     for v in s.tolist():
         if isinstance(v, (datetime, date)):
@@ -121,6 +144,11 @@ def _dates(s: pd.Series) -> pd.Series:
 
 
 def _key_text(s: pd.Series) -> pd.Series:
+    """Grouping keys as clean strings (see ``_key_text_all``), computed once per distinct value."""
+    return map_unique(s, _key_text_all)
+
+
+def _key_text_all(s: pd.Series) -> pd.Series:
     """Grouping keys as clean strings; blanks become '(blank)', 1001.0 becomes '1001'.
 
     Vectorized for the common cases — an ERP export has tens of thousands of rows and a dozen
@@ -475,6 +503,7 @@ _CAT_PRIORITY = [
 ]
 
 
+@functools.lru_cache(maxsize=8192)
 def bucket_range(name: str) -> tuple[int | None, int | None, bool] | None:
     """Parse an aging-bucket header into (lo_days, hi_days, open_form) or None.
 

@@ -466,3 +466,65 @@ def test_deductions_resolved_break_down_by_reason_with_blanks_left_as_no_reason(
     # without a reason column mapped, the section is switched off rather than shown as all "No reason"
     assert ar.leadership([("2026-01-01", day1), ("2026-01-02", day2)], _mapping(), _analyst_map(),
                          as_of="2026-01-02")["has_reason"] is False
+
+
+def test_leaders_survive_a_day_with_no_deductions_resolved():
+    """Regression: the month trend / leaders crashed (KeyError) when the selected day resolved no
+    deductions but earlier days in the month did — common in real data."""
+    def with_reason(df, reasons):
+        df = df.copy()
+        df["Reason Code"] = reasons
+        return df
+
+    day1 = with_reason(_snap([["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 1000],
+                              ["100", "Acme", "DED1", "DA", "Current", "NA", "P1", -300]]), ["", "Pricing"])
+    day2 = with_reason(_snap([["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 900]]), [""])   # DED1 cleared
+    day3 = with_reason(_snap([["100", "Acme", "INV1", "DR", "Current", "NA", "P1", 900]]), [""])   # nothing cleared
+    mapping = {**_mapping(), "reason_code": "Reason Code"}
+    snaps = [("2026-01-02", day1), ("2026-01-05", day2), ("2026-01-06", day3)]
+    lead = ar.leadership(snaps, mapping, _analyst_map(), as_of="2026-01-06")
+    assert lead["reasons"] == [{"deduction_reason": "Pricing", "resolved": 0.0, "resolved_mtd": 300.0}]
+    assert lead["dispute_reasons"][0]["resolved_mtd"] == 300.0
+    assert lead["month"]["days_uploaded"] == 3
+    # and a day with zero AR doesn't break the % changes
+    empty = _snap([["100", "Acme", "INV9", "DR", "Current", "NA", "P1", 0.001]])
+    ar.leadership([("2026-01-02", empty), ("2026-01-05", day2)], mapping, _analyst_map())
+
+
+def test_contest_ranks_by_share_of_portfolio_not_by_size():
+    # $100M book collects $20M of past due (20%); $50M book collects $20M (40%) -> the smaller book wins
+    rows = [{"name": "Big", "opening_open": 100e6, "collected_pastdue_mtd": 20e6, "pastdue_collected_pct_mtd": 0.2},
+            {"name": "Small", "opening_open": 50e6, "collected_pastdue_mtd": 20e6, "pastdue_collected_pct_mtd": 0.4},
+            {"name": "New", "opening_open": 0.0, "collected_pastdue_mtd": 0.0, "pastdue_collected_pct_mtd": None}]
+    ranked = ar.contest_ranked(rows, "credit_analyst")
+    assert [r["name"] for r in ranked] == ["Small", "Big", "New"] and [r["rank"] for r in ranked] == [1, 2, 3]
+    assert rows[0].get("rank") is None                        # the input rows are not touched
+    disp = [{"name": "D1", "deductions_resolved_pct_mtd": 0.5, "deductions_resolved_mtd": 10.0},
+            {"name": "D2", "deductions_resolved_pct_mtd": 0.9, "deductions_resolved_mtd": 1.0}]
+    assert [r["name"] for r in ar.contest_ranked(disp, "dispute_analyst")] == ["D2", "D1"]
+
+
+def test_contest_rates_are_month_to_date_share_of_the_opening_book():
+    """The user's example: same past-due amount collected, smaller portfolio -> higher rate -> ranks first.
+    Dispute analysts: share of their deduction book resolved this month."""
+    day1 = _snap([["100", "Acme", "A1", "DR", "Overdue", "NA", "P1", 100],       # Alice: 100 past due
+                  ["200", "Globex", "B1", "DR", "Overdue", "EU", "P2", 50],      # Bob:    50 past due
+                  ["100", "Acme", "D1", "DA", "Current", "NA", "P1", -40]])      # Dana: 40 deductions open
+    day2 = _snap([["100", "Acme", "A1", "DR", "Overdue", "NA", "P1", 90],
+                  ["200", "Globex", "B1", "DR", "Overdue", "EU", "P2", 40],
+                  ["100", "Acme", "D1", "DA", "Current", "NA", "P1", -40]])
+    day3 = _snap([["100", "Acme", "A1", "DR", "Overdue", "NA", "P1", 80],        # Alice collected 20 MTD
+                  ["200", "Globex", "B1", "DR", "Overdue", "EU", "P2", 30]])     # Bob 20 MTD; D1 resolved
+    snaps = [("2026-01-02", day1), ("2026-01-05", day2), ("2026-01-06", day3)]
+    rep = ar.run(snaps, _mapping(), _analyst_map(), dimension="credit_analyst")
+    rows = {r["name"]: r for r in rep["rows"]}
+    assert rows["Alice"]["collected_pastdue_mtd"] == 20 and rows["Bob"]["collected_pastdue_mtd"] == 20
+    # past due collected ÷ opening portfolio: Alice 20 / (100 − 40 deduction) , Bob 20 / 50
+    assert rows["Alice"]["pastdue_collected_pct_mtd"] == pytest.approx(20 / 60)
+    assert rows["Bob"]["pastdue_collected_pct_mtd"] == pytest.approx(0.4)    # smaller book -> ranks above Alice
+    assert rep["team"]["pastdue_collected_pct_mtd"] == pytest.approx(40 / 110)
+    disp = {r["name"]: r for r in ar.run(snaps, _mapping(), _analyst_map(), dimension="dispute_analyst")["rows"]}
+    assert disp["Dana"]["deductions_resolved_mtd"] == 40 and disp["Dana"]["deductions_resolved_pct_mtd"] == 1.0
+    lead = ar.leadership(snaps, _mapping(), _analyst_map())
+    got = {r["name"]: r["pastdue_collected_pct_mtd"] for r in lead["credit_analysts"]}
+    assert got["Bob"] == pytest.approx(0.4) and got["Alice"] == pytest.approx(20 / 60)

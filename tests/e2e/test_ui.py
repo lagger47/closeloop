@@ -77,10 +77,18 @@ def test_full_walkthrough(page, server):
     assert page.locator(".insights .ins").count() >= 1
     assert page.locator(".hchart svg").count() >= 3  # trend lines + stacked daily + splits
 
-    # Promise-to-pay card (demo carries a status column with "Set to pay"/"PTP" notes)
+    # Promise-to-pay card (demo carries a status column with "Set to pay"/"PTP" notes): the dashboard
+    # shows only the charts; clicking the card opens every line item in a full table
     assert page.locator(".ptp-card").count() == 1
-    assert page.locator(".ptp-card tbody tr").count() >= 1
-    assert page.locator(".ptp-card .ptp-tag").count() >= 1   # the status note shown as a tag
+    assert page.locator(".ptp-card .hchart svg").count() >= 1
+    assert page.locator(".ptp-card tbody tr").count() == 0      # no table on the dashboard itself
+    page.locator(".ptp-card [data-table]").click()
+    page.wait_for_selector("#drill:not([hidden]) .drill-panel.wide")
+    assert page.locator(".drill-panel.wide tbody tr").count() >= 1
+    assert page.locator(".drill-panel.wide .ptp-tag").count() >= 1   # the status note shown as a tag
+    assert page.locator(".drill-panel.wide [data-table-xlsx]").count() == 1
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#drill:not([hidden])", state="detached")
 
     # Click-to-drill: a chart mark opens the figures behind it, with a focus-the-slice action
     page.locator(".hb.ck[data-drill]").first.click()
@@ -97,6 +105,30 @@ def test_full_walkthrough(page, server):
     assert page.locator("#panel .card table tbody tr").count() >= 2
     assert page.locator("#panel th", has_text="Collected (MTD)").count() >= 1
     assert page.locator("#panel th", has_text="vs month start").count() >= 1
+    # every section is charts only; its full table opens on click
+    assert page.locator("#panel .table-card").count() >= 3
+    page.locator("#panel .table-card [data-table]").first.click()
+    page.wait_for_selector("#drill:not([hidden]) .drill-panel.wide")
+    assert page.locator(".drill-panel.wide th", has_text="vs month start").count() >= 1
+    assert page.locator(".drill-panel.wide th", has_text="vs last day").count() >= 1
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#drill:not([hidden])", state="detached")
+
+    # Breakdown: any dimension, changes vs last day / month start / a chosen earlier day
+    page.click('#tabs button[data-tab="breakdown"]')
+    page.wait_for_selector("#bd-dim")
+    assert page.locator("#panel th", has_text="vs last day").count() >= 1
+    assert page.locator("#panel th", has_text="vs month start").count() >= 1
+    cmp_opts = page.locator("#bd-cmp option").all()
+    assert len(cmp_opts) >= 3                                  # "none" + at least two earlier days
+    pick = cmp_opts[-1].get_attribute("value")
+    page.select_option("#bd-cmp", pick)
+    page.wait_for_function("document.querySelectorAll('#panel th').length && "
+                           "[...document.querySelectorAll('#panel th')].some(t => t.textContent.startsWith('vs ') "
+                           "&& !['vs last day','vs month start'].includes(t.textContent))")
+    page.select_option("#bd-dim", "region")
+    page.wait_for_function("document.querySelector('#bd-dim') && document.querySelector('#bd-dim').value === 'region'")
+    assert page.locator("#panel .data-table tbody tr").count() >= 2
 
     # Filter to one region narrows the book
     page.click('#tabs button[data-tab="overview"]')
@@ -123,9 +155,22 @@ def test_full_walkthrough(page, server):
     page.wait_for_selector(".data-table.amap", state="detached")
     page.wait_for_selector(".data-table tbody tr")
 
-    # Analysts contest: leaderboard, baseline controls, drill-down
+    # Analysts contest: credit analysts ranked by month-to-date past due collected ÷ opening portfolio
     page.click('#tabs button[data-tab="analysts"]')
     page.wait_for_selector(".podium")
+    page.wait_for_selector(".baseline-row")
+    assert "% of portfolio collected from past due" in page.locator(".rank-note").inner_text()
+    rates = page.locator(".data-table.rowlink tbody tr td:nth-child(3)").all_inner_texts()
+    nums = [float(t.strip().split("%")[0]) for t in rates if "%" in t]
+    assert nums == sorted(nums, reverse=True), rates           # ranked by the rate, highest first
+    # dispute analysts: judged on deductions only, ranked by % of deductions resolved
+    page.click('[data-adim="dispute_analyst"]')
+    page.wait_for_function("document.querySelector('.rank-note') && "
+                           "document.querySelector('.rank-note').textContent.includes('deductions resolved')")
+    assert page.locator(".baseline-row").count() == 0
+    assert page.locator(".data-table.rowlink th", has_text="Collected").count() == 0
+    assert page.locator(".data-table.rowlink th", has_text="% of deductions resolved").count() == 1
+    page.click('[data-adim="credit_analyst"]')
     page.wait_for_selector(".baseline-row")
     page.wait_for_selector(".data-table.rowlink tbody tr")
     page.click(".data-table.rowlink tbody tr")

@@ -254,6 +254,12 @@ function ring(p, { size = 104, label = "", sub = "" } = {}) {
 }
 
 /* thin progress bar for a single attainment value (used in the leaderboard) */
+/* a share (0–100%) as a neutral bar: for contest rates, where there is no "good" threshold */
+function rateBar(p) {
+  const v = Math.max(0, p || 0), w = Math.min(100, v * 100);
+  return `<span class="rate"><span class="att"><span class="att-fill" style="width:${w.toFixed(0)}%;background:${C_COLLECT}"></span></span>
+    <b class="rate-txt">${(v * 100).toFixed(1)}%</b></span>`;
+}
 function attBar(p) {
   const v = Math.max(0, p || 0), w = Math.min(100, v * 100);
   const col = v >= 1 ? "var(--good)" : v >= 0.7 ? "#e08a00" : "var(--bad)";
@@ -284,7 +290,41 @@ function delta(cur, prev) {
    figures behind that bar / point / step — "how this number came to be". The registry is rebuilt
    on every panel render (resetDrill), so indices always match what's on screen. */
 let DRILL = [];
-function resetDrill() { DRILL = []; }
+let TABLES = [];        // full tables behind chart cards, opened by clicking the chart
+function resetDrill() { DRILL = []; TABLES = []; }
+/* A chart card whose full table opens on click instead of sitting under the chart.
+   Clicking a bar still opens that bar's figures (click-to-drill); clicking anywhere else on the
+   card, or "View table", opens every line item. */
+function tableCard(title, sub, chartHtml, tableHtml, { count = null, cls = "" } = {}) {
+  const i = TABLES.push({ title, sub, html: tableHtml }) - 1;
+  const n = count == null ? "" : ` (${num(count)})`;
+  return `<div class="card table-card ${cls}" data-table-card="${i}" title="Click to see the full table">
+    <div class="card-head"><div><h3>${title}</h3>${sub ? `<p class="sub">${sub}</p>` : ""}</div>
+      <button class="link-btn" data-table="${i}">View table${n} ›</button></div>
+    ${chartHtml}</div>`;
+}
+function openTable(i) {
+  const t = TABLES[i];
+  if (!t) return;
+  let host = $("#drill");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "drill"; host.className = "drill-overlay"; host.hidden = true;
+    document.body.appendChild(host);
+    host.addEventListener("click", (e) => { if (e.target === host) closeDrill(); });
+  }
+  host.innerHTML = `<div class="drill-panel wide" role="dialog" aria-modal="true" aria-label="${esc(t.title)}">
+      <button class="drill-x" data-drill-close aria-label="Close">✕</button>
+      <h3 class="drill-title">${t.title}</h3>
+      ${t.sub ? `<div class="drill-sub">${t.sub}</div>` : ""}
+      <div class="table-wrap full">${t.html}</div>
+      <div class="drill-actions"><button class="btn" data-table-xlsx>Download Excel</button>
+        <button class="btn" data-drill-close>Close</button></div>
+    </div>`;
+  host.hidden = false;
+  host.querySelectorAll("[data-drill-close]").forEach((b) => b.onclick = closeDrill);
+  host.querySelector("[data-table-xlsx]").onclick = () => exportXlsx();
+}
 function drillAttr(desc) {            // stamp onto a mark; "" when there's nothing to drill into
   return desc ? ` data-drill="${DRILL.push(desc) - 1}"` : "";
 }
@@ -374,7 +414,7 @@ function openDrill(desc) {
   if (f) f.onclick = () => {
     const { column, value } = desc.focus;
     state.filters = state.filters.filter((x) => x.column !== column).concat([{ column, op: "in", value: [value] }]);
-    closeDrill(); state.tab = "leaders"; loadReport();
+    closeDrill(); state.tab = "breakdown"; loadReport();
   };
 }
 function closeDrill() { const h = $("#drill"); if (h) h.hidden = true; }
@@ -506,7 +546,8 @@ function whyCloseLoop() {
 
 /* ------------------------------------------------------------------ report shell */
 const TABS = [
-  ["overview", "Overview"], ["month", "Month trend"], ["analysts", "Analyst contest"], ["leaders", "Leaders"],
+  ["overview", "Overview"], ["month", "Month trend"], ["analysts", "Analyst contest"], ["breakdown", "Breakdown"],
+  ["leaders", "Leaders"],
   ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
 
@@ -605,7 +646,7 @@ function panelStale(seq) { return seq !== PANEL_SEQ; }
 function renderPanel() {
   resetDrill();   // chart marks re-stamp their data-drill indices on each render
   PANEL_SEQ++;
-  const fn = { overview: panelOverview, month: panelMonth, analysts: panelAnalysts, leaders: panelLeaders,
+  const fn = { overview: panelOverview, month: panelMonth, analysts: panelAnalysts, breakdown: panelBreakdown, leaders: panelLeaders,
     customers: panelCustomers, mapping: panelMapping, setup: panelSetup, uploads: panelUploads }[state.tab];
   fn();
 }
@@ -722,24 +763,22 @@ function ptpCard(r) {
   }
   const byDim = (r.rows || []).filter((x) => x.ptp > 0).sort((a, b) => b.ptp - a.ptp);
   const byCust = (r.customers || []).filter((x) => x.ptp > 0).sort((a, b) => b.ptp - a.ptp);
-  const rows = items.slice(0, 40).map((it) => `<tr>
+  const rows = items.map((it) => `<tr>
       <td class="l">${esc(it.customer || it.customer_no)}</td>
       <td class="l">${esc(it.credit_analyst)}</td>
       <td>${money(it.amount)}</td>
       <td class="l">${esc(it.aging_bucket)}</td>
       <td class="l"><span class="ptp-tag">${esc(it.status)}</span></td></tr>`).join("");
-  return `<div class="card ptp-card">
-    <div class="card-head"><h3>Promise to pay <span class="ptp-sum">${money(t.ptp)} · ${num(t.ptp_accounts)} account${t.ptp_accounts === 1 ? "" : "s"}</span></h3>
-      <span class="muted">what customers committed to pay — read from the status column</span></div>
-    <div class="grid-2">
+  const table = `<table class="data-table"><thead><tr>
+      <th class="l">Customer</th><th class="l">Credit analyst</th><th>Promised</th><th class="l">Aging</th><th class="l">Status</th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+  const charts = `<div class="grid-2">
       <div><div class="sub-h">By ${esc(dimLabel(state.dimension))}</div>${hbars(byDim, { value: "ptp", color: C_COLLECT, top: 6, drill: (row) => dimDrill(row, state.dimension) })}</div>
       <div><div class="sub-h">By customer</div>${hbars(byCust, { value: "ptp", color: C_AR, top: 6, drill: (row) => dimDrill(row, "customer") })}</div>
-    </div>
-    <div class="sub-h" style="margin-top:14px">Accounts with an open promise <span class="muted">(${items.length})</span></div>
-    <div class="table-wrap short"><table class="data-table"><thead><tr>
-      <th class="l">Customer</th><th class="l">Credit analyst</th><th>Promised</th><th class="l">Aging</th><th class="l">Status</th>
-    </tr></thead><tbody>${rows}</tbody></table></div>
-  </div>`;
+    </div>`;
+  return tableCard(`Promise to pay <span class="ptp-sum">${money(t.ptp)} · ${num(t.ptp_accounts)} account${t.ptp_accounts === 1 ? "" : "s"}</span>`,
+    "what customers committed to pay — read from the status column. Click for every account.",
+    charts, table, { count: items.length, cls: "ptp-card" });
 }
 
 /* reconciliation: tie Total AR back to the raw Amount column so the number is verifiable */
@@ -815,7 +854,7 @@ function panelOverview() {
     </div>`;
   fetchDim("region").then((rows) => { const el = $("#ov-region"); if (el) el.innerHTML = hbars(rows, { top: 6, drill: (row) => dimDrill(row, "region") }); });
   fetchDim("bu").then((rows) => { const el = $("#ov-bu"); if (el) el.innerHTML = hbars(rows, { top: 6, color: C_COLLECT, drill: (row) => dimDrill(row, "bu") }); });
-  $$("[data-dim]", panel).forEach((a) => a.onclick = () => { state.dimension = a.dataset.dim; state.tab = "leaders"; renderReport(); });
+  $$("[data-dim]", panel).forEach((a) => a.onclick = () => { state.dimension = a.dataset.dim; state.bdDim = a.dataset.dim; state.tab = "breakdown"; renderReport(); });
   $$("[data-tab]", panel).forEach((a) => a.onclick = () => { state.tab = a.dataset.tab; renderReport(); });
 }
 
@@ -909,18 +948,37 @@ async function panelMonth() {
   $("#mo-export", panel).onclick = () => exportXlsx();
 }
 
-/* one leader table: every breakdown with the day, the change versus the last day and versus the month start,
-   and the month-to-date collections */
-function leaderTable(rows, label) {
-  const head = `<th class="l">${esc(label)}</th><th>Total AR</th><th>vs last day</th><th>vs month start</th>
-    <th>Past due</th><th>Collected (day)</th><th>vs last day</th><th>vs month start</th>
-    <th>Collected (MTD)</th><th>Collected past due (MTD)</th><th>Deductions resolved (MTD)</th>`;
-  const body = rows.map((r) => `<tr>
-    <td class="l strong">${esc(r.name)}</td><td>${money(r.open)}</td><td>${signed(r.open_vs_prior)}</td><td>${signed(r.open_vs_start)}</td>
-    <td>${money(r.past_due)}</td><td>${money(r.collected)}</td><td>${signed(r.collected_vs_prior)}</td><td>${signed(r.collected_vs_start)}</td>
-    <td class="strong">${money(r.collected_mtd || 0)}</td><td>${money(r.collected_pastdue_mtd || 0)}</td><td>${money(r.deductions_resolved_mtd || 0)}</td></tr>`).join("");
-  return `<div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+/* Column sets shared by the Leaders, Breakdown and Contest tables. Each entry: [key, label, kind]
+   kind: money | delta | pct | int. Dispute analysts are judged on deductions, not cash collected. */
+const COLS_GENERAL = [
+  ["open", "Total AR", "money"], ["open_vs_prior", "vs last day", "delta"], ["open_vs_start", "vs month start", "delta"],
+  ["past_due", "Past due", "money"], ["past_due_vs_prior", "vs last day", "delta"],
+  ["collected", "Collected (day)", "money"], ["collected_vs_prior", "vs last day", "delta"],
+  ["collected_mtd", "Collected (MTD)", "money"], ["collected_pastdue_mtd", "Collected past due (MTD)", "money"],
+  ["pastdue_collected_pct_mtd", "% of portfolio collected from past due (MTD)", "pct"],
+  ["deductions_resolved_mtd", "Deductions resolved (MTD)", "money"], ["ptp", "Set to pay", "money"],
+];
+const COLS_DISPUTE = [
+  ["deductions", "Deductions open", "money"], ["deductions_vs_prior", "vs last day", "delta"],
+  ["deductions_vs_start", "vs month start", "delta"],
+  ["deductions_resolved", "Resolved (day)", "money"], ["deductions_resolved_mtd", "Resolved (MTD)", "money"],
+  ["deductions_resolved_pct_mtd", "% of deductions resolved (MTD)", "pct"], ["customers", "Customers", "int"],
+];
+function cell(r, k, kind) {
+  const v = r[k];
+  if (kind === "delta") return signed(v);
+  if (kind === "pct") return v == null ? "—" : pct(v);
+  if (kind === "int") return num(v || 0);
+  return money(v || 0);
 }
+function leaderTable(rows, label, cols = COLS_GENERAL, { rank = false } = {}) {
+  const head = (rank ? `<th class="l">#</th>` : "") + `<th class="l">${esc(label)}</th>` +
+    cols.map(([, l]) => `<th>${esc(l)}</th>`).join("");
+  const body = rows.map((r, i) => `<tr>${rank ? `<td class="l">${i + 1}</td>` : ""}<td class="l strong">${esc(r.name)}</td>` +
+    cols.map(([k, , kind]) => `<td>${cell(r, k, kind)}</td>`).join("") + `</tr>`).join("");
+  return `<table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+function wrapTable(html) { return `<div class="table-wrap">${html}</div>`; }
 function reasonTable(rows, cols) {
   const head = cols.map(([, l, k]) => `<th class="${k === "text" ? "l" : ""}">${esc(l)}</th>`).join("");
   const body = rows.map((r) => `<tr>${cols.map(([key, , k]) => k === "text"
@@ -937,15 +995,20 @@ async function panelLeaders() {
   catch (e) { if (panelStale(seq)) return; panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
   if (panelStale(seq)) return;
   state.leaderCache = L;
-  const section = (title, sub, rows, value, dim) => !rows || !rows.length ? "" : `
-    <div class="sect-label">${esc(title)}</div>
-    <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>${esc(title)} · collected month to date</h3></div>
-        ${hbars(rows, { value: "collected_mtd", top: 12, color: C_COLLECT, drill: (row) => dimDrill(row, dim) })}</div>
-      <div class="card"><div class="card-head"><h3>${esc(title)} · total AR</h3></div>
-        ${hbars(rows, { value: "open", top: 12, drill: (row) => dimDrill(row, dim) })}</div>
-    </div>
-    <div class="card">${leaderTable(rows, sub)}</div>`;
+  const section = (title, sub, rows, value, dim) => {
+    if (!rows || !rows.length) return "";
+    const dispute = dim === "dispute_analyst";
+    const charts = dispute
+      ? `<div class="grid-2e">
+          <div><div class="sub-h">Deductions resolved this month</div>${hbars(rows, { value: "deductions_resolved_mtd", top: 12, color: C_COLLECT, drill: (row) => dimDrill(row, dim) })}</div>
+          <div><div class="sub-h">Deductions still open</div>${hbars(rows, { value: "deductions", top: 12, drill: (row) => dimDrill(row, dim) })}</div></div>`
+      : `<div class="grid-2e">
+          <div><div class="sub-h">Collected month to date</div>${hbars(rows, { value: "collected_mtd", top: 12, color: C_COLLECT, drill: (row) => dimDrill(row, dim) })}</div>
+          <div><div class="sub-h">Total AR</div>${hbars(rows, { value: "open", top: 12, drill: (row) => dimDrill(row, dim) })}</div></div>`;
+    return `<div class="sect-label">${esc(title)}</div>` + tableCard(esc(title),
+      "Click for the full table — each figure against the last day and the month start, plus month to date.",
+      charts, leaderTable(rows, sub, dispute ? COLS_DISPUTE : COLS_GENERAL), { count: rows.length });
+  };
   const reasons = L.has_reason ? `
     <div class="sect-label">Deductions resolved by reason</div>
     <div class="card"><div class="card-head"><h3>By reason code</h3></div>
@@ -958,7 +1021,7 @@ async function panelLeaders() {
       <a class="link-btn" id="ld-export">Export all leader tables ›</a>
     </div>
     <div class="sect-label">Top 5 customers</div>
-    <div class="card">${leaderTable(L.top_customers || [], "Customer")}</div>
+    <div class="card">${wrapTable(leaderTable(L.top_customers || [], "Customer", COLS_GENERAL, { rank: true }))}</div>
     ${section("Region", "Region", L.regions, "open", "region")}
     ${section("Country", "Country", L.countries, "open", "country")}
     ${section("Credit analyst", "Credit analyst", L.credit_analysts, "open", "credit_analyst")}
@@ -966,6 +1029,99 @@ async function panelLeaders() {
     ${section("Plant", "Plant", L.plants, "open", "plant")}
     ${reasons}`;
   $("#ld-export", panel).onclick = () => exportXlsx();
+}
+
+/* ------------------------------------------------------------------ breakdown
+   Any dimension on the selected day, each figure against the last uploaded day, the first uploaded
+   day of the month, and any earlier day the user picks — plus month to date. */
+const BD_METRICS = [["open", "Total AR"], ["past_due", "Past due"], ["collected", "Collected"],
+  ["collected_pastdue", "Collected past due"], ["deductions", "Deductions open"], ["deductions_resolved", "Deductions resolved"]];
+async function panelBreakdown() {
+  const seq = PANEL_SEQ;
+  const panel = $("#panel");
+  panel.innerHTML = `<p class="muted">Loading the breakdown…</p>`;
+  const params = new URLSearchParams({ dimension: state.bdDim || "credit_analyst" });
+  if (state.asOf) params.set("as_of", state.asOf);
+  if (state.bdCompare) params.set("compare", state.bdCompare);
+  if (state.filters.length) params.set("filters", JSON.stringify(state.filters));
+  let B;
+  try { B = await getJSON(`/api/workspaces/${state.ws.id}/breakdown?${params}`); }
+  catch (e) { if (panelStale(seq)) return; panel.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  if (panelStale(seq)) return;
+  state.bdDim = B.dimension;
+  const labels = (state.report && state.report.period_labels) || {};
+  const plain = (d) => labels[d] || d;
+  const lbl = (d) => esc(plain(d));
+  const metric = BD_METRICS.some(([k]) => k === state.bdMetric) ? state.bdMetric : "open";
+  const mLabel = BD_METRICS.find(([k]) => k === metric)[1];
+  const rows = B.rows.slice().sort((a, b) => (b[metric] || 0) - (a[metric] || 0));
+  const earlier = B.periods.filter((d) => d < B.as_of).reverse();
+  const dims = (B.dimensions || []).map((d) =>
+    `<option value="${esc(d.key)}"${d.key === B.dimension ? " selected" : ""}>${esc(d.label)}</option>`).join("");
+  const cmpOpts = `<option value="">— none —</option>` + earlier.map((d) =>
+    `<option value="${esc(d)}"${d === B.compare ? " selected" : ""}>${lbl(d)}</option>`).join("");
+  const metOpts = BD_METRICS.map(([k, l]) =>
+    `<button class="seg-b" data-bdm="${k}" aria-pressed="${k === metric}">${esc(l)}</button>`).join("");
+  const sum = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
+  const sumD = (k) => rows.some((r) => r[k] != null) ? sum(k) : null;
+  const cmpLabel = B.compare ? `vs ${plain(B.compare)}` : "";
+
+  // full table (behind the chart card): every metric with all its changes, then month to date
+  const cols = [];
+  for (const [k, l] of BD_METRICS) {
+    cols.push([k, l, "money"], [`${k}_vs_prior`, "vs last day", "delta"], [`${k}_vs_start`, "vs month start", "delta"]);
+    if (B.compare) cols.push([`${k}_vs_compare`, cmpLabel, "delta"]);
+  }
+  cols.push(["collected_mtd", "Collected (MTD)", "money"], ["collected_pastdue_mtd", "Collected past due (MTD)", "money"],
+    ["deductions_resolved_mtd", "Deductions resolved (MTD)", "money"],
+    ["pastdue_collected_pct_mtd", "% of portfolio collected from past due (MTD)", "pct"],
+    ["deductions_resolved_pct_mtd", "% of deductions resolved (MTD)", "pct"], ["customers", "Customers", "int"]);
+  // short on-page table: the chosen figure and its changes
+  const shortCols = [[metric, mLabel, "money"], [`${metric}_vs_prior`, "vs last day", "delta"],
+    [`${metric}_vs_start`, "vs month start", "delta"]];
+  if (B.compare) shortCols.push([`${metric}_vs_compare`, cmpLabel, "delta"]);
+  shortCols.push(["collected_mtd", "Collected (MTD)", "money"], ["collected_pastdue_mtd", "Collected past due (MTD)", "money"],
+    ["deductions_resolved_mtd", "Deductions resolved (MTD)", "money"]);
+
+  // "biggest moves": groups ranked by the size of their change, signed (a fall in AR / past due /
+  // open deductions is good; a fall in collected / resolved is not)
+  const goodDown = ["open", "past_due", "deductions"].includes(metric);
+  const moves = (suffix, title) => {
+    const key = `${metric}_${suffix}`;
+    const mv = rows.filter((r) => r[key]).sort((a, b) => Math.abs(b[key]) - Math.abs(a[key]));
+    return `<div><div class="sub-h">${esc(title)}</div>${divBars(mv, { value: key, goodDown, top: 10 })}</div>`;
+  };
+  const moveCharts = [B.prior && moves("vs_prior", "Biggest moves vs last day"),
+    B.month_start && moves("vs_start", "Biggest moves vs month start"),
+    B.compare && moves("vs_compare", `Biggest moves ${cmpLabel}`)].filter(Boolean);
+
+  panel.innerHTML = `
+    <div class="card"><div class="baseline-row" style="flex-wrap:wrap">
+      <label class="field inline"><span>Break down by</span><select id="bd-dim">${dims}</select></label>
+      <label class="field inline"><span>Compare with</span><select id="bd-cmp">${cmpOpts}</select></label>
+      <span class="seg">${metOpts}</span>
+      <a class="link-btn" id="bd-export" style="margin-left:auto">Export ›</a></div>
+      <p class="sub" style="margin:8px 0 0">${esc(B.dim_label)} on <b>${lbl(B.as_of)}</b> · last day ${B.prior ? lbl(B.prior) : "—"} ·
+        month start ${B.month_start ? lbl(B.month_start) : "— (this is the month's first upload)"}${B.compare ? ` · compared with <b>${lbl(B.compare)}</b>` : ""}</p></div>
+    <div class="kpis">
+      ${kpi(mLabel, money(sum(metric)), `<span class="delta-ctx">${signed(sumD(`${metric}_vs_prior`))} vs last day · ${signed(sumD(`${metric}_vs_start`))} vs month start</span>`)}
+      ${B.compare ? kpi(`${mLabel} ${cmpLabel}`, signed(sumD(`${metric}_vs_compare`))) : ""}
+      ${kpi("Collected (MTD)", money(sum("collected_mtd")), `<span class="delta-ctx">${money(sum("collected_pastdue_mtd"), { compact: true })} from past due</span>`)}
+      ${kpi("Deductions resolved (MTD)", money(sum("deductions_resolved_mtd")))}
+    </div>
+    ${tableCard(`${esc(B.dim_label)} · ${esc(mLabel)}`,
+      "Click for the full table: every figure against the last day, the month start" + (B.compare ? " and the chosen day" : "") + ", plus month to date.",
+      `<div class="grid-2e"><div><div class="sub-h">${esc(mLabel)} on the day</div>${hbars(rows, { value: metric, top: 12, drill: (row) => dimDrill(row, B.dimension) })}</div>
+        ${moveCharts[0] || ""}</div>
+       ${moveCharts.length > 1 ? `<div class="grid-2e">${moveCharts.slice(1).join("")}</div>` : ""}`,
+      leaderTable(rows, B.dim_label, cols), { count: rows.length })}
+    <div class="card"><div class="card-head"><div><h3>${esc(mLabel)} by ${esc(B.dim_label.toLowerCase())}</h3>
+      <p class="sub">The chosen figure against the last day, the month start${B.compare ? " and " + lbl(B.compare) : ""}, plus month to date.</p></div></div>
+      ${wrapTable(leaderTable(rows, B.dim_label, shortCols))}</div>`;
+  $("#bd-dim", panel).onchange = (e) => { state.bdDim = e.target.value; panelBreakdown(); };
+  $("#bd-cmp", panel).onchange = (e) => { state.bdCompare = e.target.value || null; panelBreakdown(); };
+  $$("[data-bdm]", panel).forEach((b) => b.onclick = () => { state.bdMetric = b.dataset.bdm; panelBreakdown(); });
+  $("#bd-export", panel).onclick = () => exportXlsx();
 }
 
 function panelCustomers() {
@@ -1010,8 +1166,6 @@ async function saveBaseline(patch) {
 }
 
 const ANALYST_DIMS = ["credit_analyst", "dispute_analyst", "analyst", "team", "leader"];
-const byAttainment = (a, b) => (b.attainment == null) - (a.attainment == null)
-  || (b.attainment || 0) - (a.attainment || 0) || b.collected - a.collected;
 
 function baselineControls(base, dimLbl) {
   const basisOpts = (state.meta.baseline_bases || [{ key: "open", label: "Total AR" }, { key: "past_due", label: "Past due" }])
@@ -1039,47 +1193,78 @@ async function panelAnalysts() {
   if (panelStale(seq)) return;   // a later tab switch owns the panel now
   const base = rep.baseline || curBaseline();
   const dimLbl = rep.dim_label || dimLabel(state.analystDim);
-  const rows = rep.rows.slice().sort(byAttainment);
+  const dispute = state.analystDim === "dispute_analyst";
+  /* Ranking is month to date, never a single day, and relative to the portfolio so a small book can
+     out-rank a big one:
+       credit (and other) analysts: collected from past due this month ÷ their Total AR at the start of the month
+       dispute analysts: deductions resolved this month ÷ (resolved this month + still open) */
+  const rateKey = dispute ? "deductions_resolved_pct_mtd" : "pastdue_collected_pct_mtd";
+  const amtKey = dispute ? "deductions_resolved_mtd" : "collected_pastdue_mtd";
+  const rows = rep.rows.slice().sort((a, b) => (b[rateKey] == null) - (a[rateKey] == null)
+    || (b[rateKey] || 0) - (a[rateKey] || 0) || (b[amtKey] || 0) - (a[amtKey] || 0));
   const dimChips = ANALYST_DIMS.filter((k) => (state.meta.dimensions || []).some((d) => d.key === k))
     .map((k) => `<button class="pill${k === state.analystDim ? " on" : ""}" data-adim="${k}">${esc(dimLabel(k))}</button>`).join("");
+  const mon = monthLabel((rep.team && rep.team.month) || (rep.as_of || "").slice(0, 7));
+  const rate = (v) => v == null ? "—" : pct(v);
 
   const medals = ["🥇", "🥈", "🥉"];
   const podium = rows.slice(0, 3).map((r, i) => `<button class="podium p${i}" data-open="${esc(r.name)}">
       <div class="medal">${medals[i]}</div><div class="pname">${esc(r.name)}</div>
-      <div class="pamt">${r.attainment == null ? "—" : pct(r.attainment)}</div>
-      <div class="muted">${money(r.collected, { compact: true })} vs ${money(r.target, { compact: true })} target</div>
-      <div class="muted">${money(r.open, { compact: true })} book</div></button>`).join("");
+      <div class="pamt">${rate(r[rateKey])}</div>
+      ${dispute
+        ? `<div class="muted">${money(r.deductions_resolved_mtd || 0, { compact: true })} resolved · ${money(r.deductions || 0, { compact: true })} still open</div>`
+        : `<div class="muted">${money(r.collected_pastdue_mtd || 0, { compact: true })} past due collected (MTD)</div>
+           <div class="muted">${money(r.opening_open || 0, { compact: true })} portfolio at month start</div>`}</button>`).join("");
 
-  const mon = monthLabel((rep.team && rep.team.month) || (rep.as_of || "").slice(0, 7));
   const showPtp = !!rep.has_ptp && state.analystDim === "credit_analyst";
-  const head = `<th class="l">#</th><th class="l">${esc(dimLbl)}</th><th>Collectible AR</th><th>Past due</th>
-    <th>Baseline target</th><th>Collected (day)</th><th>Collected past due (day)</th>
-    <th>Collected (MTD ${esc(mon)})</th><th>Collected past due (MTD)</th>
-    <th class="l">Attainment</th><th>Resolved</th>${showPtp ? `<th>Set to pay</th>` : ""}`;
-  const body = rows.map((r, i) => `<tr data-open="${esc(r.name)}">
-    <td class="l">${i + 1}</td><td class="l strong">${esc(r.name)}${(base.overrides || {})[r.name] != null ? ` <span class="tag">custom</span>` : ""}</td>
-    <td>${money(r.open)}</td><td>${money(r.past_due)} <small class="muted">${r.pastdue_pct == null ? "" : pct(r.pastdue_pct)}</small></td>
-    <td>${money(r.target)}</td><td class="strong">${money(r.collected)}</td><td>${money(r.collected_pastdue)}</td>
-    <td class="strong">${money(r.collected_mtd || 0)}</td><td>${money(r.collected_pastdue_mtd || 0)}</td>
-    <td class="l">${r.attainment == null ? "—" : attBar(r.attainment)}</td><td>${money(r.deductions_resolved)}</td>
-    ${showPtp ? `<td>${money(r.ptp || 0)} <small class="muted">${num(r.ptp_accounts || 0)} acct${(r.ptp_accounts || 0) === 1 ? "" : "s"}</small></td>` : ""}</tr>`).join("");
+  let head, body, rankNote;
+  if (dispute) {
+    rankNote = `Ranked by <b>% of deductions resolved this month</b> = deductions resolved in ${esc(mon)} ÷ (resolved in ${esc(mon)} + still open). Cash collected doesn't count here — a dispute analyst's job is clearing deductions.`;
+    head = `<th class="l">#</th><th class="l">${esc(dimLbl)}</th><th class="l">% of deductions resolved (MTD)</th>
+      <th>Resolved (MTD ${esc(mon)})</th><th>Resolved (day)</th><th>Deductions still open</th><th>Customers</th>`;
+    body = rows.map((r, i) => `<tr data-open="${esc(r.name)}">
+      <td class="l">${i + 1}</td><td class="l strong">${esc(r.name)}</td>
+      <td class="l">${r[rateKey] == null ? "—" : rateBar(r[rateKey])}</td>
+      <td class="strong">${money(r.deductions_resolved_mtd || 0)}</td><td>${money(r.deductions_resolved || 0)}</td>
+      <td>${money(r.deductions || 0)}</td><td>${num(r.customers || 0)}</td></tr>`).join("");
+  } else {
+    rankNote = `Ranked by <b>% of portfolio collected from past due this month</b> = past due collected in ${esc(mon)} ÷ the analyst's Total AR at the start of the month. A $50M book that collects $20M (40%) ranks above a $100M book that collects $20M (20%).`;
+    head = `<th class="l">#</th><th class="l">${esc(dimLbl)}</th><th class="l">% of portfolio collected from past due (MTD)</th>
+      <th>Collected past due (MTD ${esc(mon)})</th><th>Portfolio at month start</th><th>Collectible AR</th><th>Past due</th>
+      <th>Collected (MTD)</th><th>Collected (day)</th><th>Collected past due (day)</th>
+      <th>Baseline target (day)</th>${showPtp ? `<th>Set to pay</th>` : ""}`;
+    body = rows.map((r, i) => `<tr data-open="${esc(r.name)}">
+      <td class="l">${i + 1}</td><td class="l strong">${esc(r.name)}${(base.overrides || {})[r.name] != null ? ` <span class="tag">custom</span>` : ""}</td>
+      <td class="l">${r[rateKey] == null ? "—" : rateBar(r[rateKey])}</td>
+      <td class="strong">${money(r.collected_pastdue_mtd || 0)}</td><td>${money(r.opening_open || 0)}</td>
+      <td>${money(r.open)}</td><td>${money(r.past_due)} <small class="muted">${r.pastdue_pct == null ? "" : pct(r.pastdue_pct)}</small></td>
+      <td>${money(r.collected_mtd || 0)}</td><td>${money(r.collected)}</td><td>${money(r.collected_pastdue)}</td>
+      <td>${money(r.target)}</td>
+      ${showPtp ? `<td>${money(r.ptp || 0)} <small class="muted">${num(r.ptp_accounts || 0)} acct${(r.ptp_accounts || 0) === 1 ? "" : "s"}</small></td>` : ""}</tr>`).join("");
+  }
+  const charts = dispute
+    ? `<div class="card"><div class="card-head"><h3>% of deductions resolved this month</h3></div>
+        ${hbars(rows, { value: rateKey, fmt: rate, color: C_COLLECT, top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>
+       <div class="card"><div class="card-head"><h3>Deductions resolved (MTD)</h3></div>
+        ${hbars(rows.slice().sort((a, b) => (b.deductions_resolved_mtd || 0) - (a.deductions_resolved_mtd || 0)), { value: "deductions_resolved_mtd", top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>`
+    : `<div class="card"><div class="card-head"><h3>% of portfolio collected from past due this month</h3></div>
+        ${hbars(rows, { value: rateKey, fmt: rate, color: C_COLLECT, top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>
+       <div class="card"><div class="card-head"><h3>Portfolio at month start (book size)</h3></div>
+        ${hbars(rows.slice().sort((a, b) => (b.opening_open || 0) - (a.opening_open || 0)), { value: "opening_open", top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>`;
 
   panel.innerHTML = `
     <div class="an-top">
       <div class="pill-row">${dimChips}</div>
     </div>
-    ${baselineControls(base, dimLbl)}
-    <div class="sect-label">Collections contest · ${esc(rep.period_label || rep.as_of)}</div>
+    ${dispute ? "" : baselineControls(base, dimLbl)}
+    <div class="sect-label">${dispute ? "Deductions contest" : "Collections contest"} · month to date, ${esc(mon)} · as of ${esc(rep.period_label || rep.as_of)}</div>
+    <p class="rank-note">${rankNote}</p>
     <div class="podium-row">${podium}</div>
-    <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>Collected vs baseline target</h3></div>
-        ${hbars(rows, { value: "collected", max: Math.max(1, ...rows.map((r) => Math.max(r.collected, r.target))), color: C_COLLECT, top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>
-      <div class="card"><div class="card-head"><h3>Collectible AR (portfolio size)</h3></div>${hbars(rows, { value: "open", top: 12, drill: (row) => dimDrill(row, state.analystDim) })}</div>
-    </div>
-    <div class="card"><div class="card-head"><div><h3>Leaderboard</h3><p class="sub">Ranked by attainment. Click anyone for their daily collections, aging and customers.</p></div></div>
+    <div class="grid-2e">${charts}</div>
+    <div class="card"><div class="card-head"><div><h3>Leaderboard</h3><p class="sub">Click anyone for their daily collections, aging and customers.</p></div></div>
       <div class="table-wrap"><table class="data-table rowlink"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
 
-  wireBaseline(panel, dimLbl);
+  if (!dispute) wireBaseline(panel, dimLbl);
   $$("[data-adim]", panel).forEach((b) => b.onclick = () => { state.analystDim = b.dataset.adim; panelAnalysts(); });
   $$("[data-open]", panel).forEach((el) => el.onclick = () => { state.analyst = el.dataset.open; analystDetail(state.analyst); });
   const eg = $("#bl-eg", panel);
@@ -1527,10 +1712,17 @@ async function boot() {
   // click-to-drill: a mark carrying data-drill opens the figures behind it. Delegated so it covers
   // every chart (including ones re-rendered async), and works on SVG marks via closest().
   document.addEventListener("click", (e) => {
-    const m = e.target.closest && e.target.closest("[data-drill]");
-    if (m && !e.target.closest(".drill-panel")) {
+    if (!e.target.closest || e.target.closest(".drill-panel")) return;
+    const m = e.target.closest("[data-drill]");
+    if (m) {
       const d = DRILL[+m.dataset.drill];
       if (d) { e.preventDefault(); openDrill(d); }
+      return;
+    }
+    const tb = e.target.closest("[data-table]") || e.target.closest("[data-table-card]");
+    if (tb && !e.target.closest("a, input, select, label, button:not([data-table])")) {
+      e.preventDefault();
+      openTable(+(tb.dataset.table ?? tb.dataset.tableCard));
     }
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrill(); });

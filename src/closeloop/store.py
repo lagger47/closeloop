@@ -176,6 +176,17 @@ class Store:
         return [{"period": r["period"], "filename": r["filename"], "content": bytes(r["content"]),
                  "info": json.loads(r["info"] or "{}"), "uploaded_at": r["uploaded_at"]} for r in rows]
 
+    def list_snapshot_meta(self, wid: str) -> list[dict]:
+        """Every stored day's metadata WITHOUT the file bytes — cheap enough to call on every click
+        to check the parse cache; the bytes are fetched with get_snapshot only on a cache miss."""
+        self.get_workspace(wid)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT period, filename, info, uploaded_at FROM datasets WHERE workspace_id = ? ORDER BY period",
+                (wid,)).fetchall()
+        return [{"period": r["period"], "filename": r["filename"], "info": json.loads(r["info"] or "{}"),
+                 "uploaded_at": r["uploaded_at"]} for r in rows]
+
     def list_periods(self, wid: str) -> list[dict]:
         self.get_workspace(wid)
         with self._lock:

@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from . import insights as _insights
-from .builder import _dates, _key_text, _num, bucket_range, match_column
+from .builder import _dates, _key_text, _num, bucket_range, map_unique, match_column
 from .engine import period_label
 from .narrative import money
 
@@ -191,7 +191,7 @@ def _cond_mask(df: pd.DataFrame, cond: dict) -> pd.Series:
         except (TypeError, ValueError):
             return pd.Series(False, index=df.index)
         return {">": n > v, "<": n < v, ">=": n >= v, "<=": n <= v}[op].fillna(False).astype(bool)
-    text = df[col].astype(str).str.strip().str.casefold()
+    text = map_unique(df[col], lambda u: u.astype(str).str.strip().str.casefold())
     if op in ("in", "not in"):
         vals = {_norm(x) for x in (val if isinstance(val, (list, tuple)) else [val])}
         m = text.isin(vals)
@@ -403,11 +403,13 @@ def _ptp_mask(df: pd.DataFrame, mapping: dict, status: pd.Series | None) -> pd.S
     """Rows whose status/notes text marks a promise to pay (contains any configured PTP phrase)."""
     if status is None:
         return pd.Series(False, index=df.index)
-    text = status.astype(str).str.casefold()
-    mask = pd.Series(False, index=df.index)
-    for ph in _ptp_phrases(mapping):
-        mask = mask | text.str.contains(re.escape(ph), regex=True, na=False)
-    return mask
+    phrases = [p for p in _ptp_phrases(mapping) if p]
+    if not phrases:
+        return pd.Series(False, index=df.index)
+    pat = "|".join(re.escape(p) for p in phrases)
+    # one combined pattern, evaluated once per distinct status text
+    return map_unique(status, lambda u: u.astype(str).str.casefold().str.contains(pat, regex=True, na=False)
+                      ).astype(bool).reindex(df.index, fill_value=False)
 
 
 def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str]) -> pd.Series:
@@ -416,7 +418,7 @@ def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str])
     for role in ("overdue_flag", "aging_bucket"):
         col = _col(df, mapping, role)
         if col is not None:
-            return col.map(_is_pastdue_text)
+            return map_unique(col, lambda u: u.map(_is_pastdue_text)).astype(bool)
     days = _col(df, mapping, "days")
     if days is not None:
         return _num(days).fillna(0) > 0
@@ -429,7 +431,7 @@ def _overdue_mask(df: pd.DataFrame, mapping: dict, as_of: str, notes: list[str])
     if auto is not None:
         col, kind = auto
         if kind == "flag":
-            return df[col].map(_is_pastdue_text)
+            return map_unique(df[col], lambda u: u.map(_is_pastdue_text)).astype(bool)
         if kind == "days":
             return _num(df[col]).fillna(0) > 0
         if kind == "due" and aod:
@@ -493,8 +495,10 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
     # Analyst mapping join (authoritative credit/dispute analyst by customer number).
     amap = analyst_map or {}
     if amap:
-        credit = frame["customer_no"].map(lambda c: (amap.get(c) or {}).get("credit_analyst"))
-        disp = frame["customer_no"].map(lambda c: (amap.get(c) or {}).get("dispute_analyst"))
+        credit = map_unique(frame["customer_no"],
+                            lambda u: u.map(lambda c: (amap.get(c) or {}).get("credit_analyst")).astype(object))
+        disp = map_unique(frame["customer_no"],
+                          lambda u: u.map(lambda c: (amap.get(c) or {}).get("dispute_analyst")).astype(object))
     else:
         credit = pd.Series([None] * len(frame), index=frame.index)
         disp = pd.Series([None] * len(frame), index=frame.index)
@@ -557,7 +561,7 @@ def _resolved_detail(prior: pd.DataFrame, cur_open: pd.Series) -> pd.DataFrame:
     if not len(ded):
         return pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
     firsts = ded.groupby("key").first()
-    g = ded.groupby("key")["open"].apply(lambda s: s.abs().sum()).to_frame("was")
+    g = ded["open"].abs().groupby(ded["key"]).sum().to_frame("was")
     g["now"] = cur_open.reindex(g.index).abs().fillna(0.0) if len(cur_open) else 0.0
     g["resolved"] = (g["was"] - g["now"]).clip(lower=0.0)
     for dim in _DIM_KEYS:
@@ -622,7 +626,7 @@ def aggregate(today: pd.DataFrame, detail: pd.DataFrame, resolved_detail: pd.Dat
 
     if len(detail):
         d = detail.copy()
-        d["_cur"] = d["bucket"].map(_is_current_bucket)
+        d["_cur"] = map_unique(d["bucket"], lambda u: u.map(_is_current_bucket)).astype(bool)
         f_coll = d.groupby(dimension)["collected"].sum()
         f_cur = d[d["_cur"]].groupby(dimension)["collected"].sum()
         bucket_by_dim = d.groupby([dimension, "bucket"])["collected"].sum() if want_buckets else None
@@ -713,7 +717,7 @@ def _flow_rollup(detail_frames: list, resolved_frames: list, dimension: str,
     out: dict[str, dict] = {}
     if len(det) and dimension in det.columns:
         d = det.copy()
-        d["_cur"] = d["bucket"].map(_is_current_bucket)
+        d["_cur"] = map_unique(d["bucket"], lambda u: u.map(_is_current_bucket)).astype(bool)
         coll = d.groupby(dimension)["collected"].sum()
         cur = d[d["_cur"]].groupby(dimension)["collected"].sum()
         for name, c in coll.items():
@@ -725,6 +729,40 @@ def _flow_rollup(detail_frames: list, resolved_frames: list, dimension: str,
         for name, v in r.items():
             out.setdefault(str(name), dict(_ZERO_MTD))["deductions_resolved_mtd"] = float(v)
     return out
+
+
+def _opening_day(dates: list[str], mdates: list[str]) -> str:
+    """The book an analyst starts the month with: the last upload before the 1st when there is one
+    (the true opening book), otherwise the month's first upload."""
+    first = mdates[0]
+    i = dates.index(first)
+    return dates[i - 1] if i > 0 else first
+
+
+def _add_rates(rows: list[dict], opening: dict[str, dict]) -> None:
+    """Month-to-date contest rates, each between 0 and 100%:
+    - credit analysts: past due collected this month ÷ the portfolio (Total AR) they opened the month
+      with — the same amount collected from a smaller book ranks higher;
+    - dispute analysts: deductions resolved this month ÷ (resolved this month + still open today) —
+      the share of their deduction book they have cleared, new deductions included."""
+    for r in rows:
+        o = opening.get(str(r["name"])) or {}
+        r["opening_open"] = float(o.get("open") or 0.0)
+        r["opening_past_due"] = float(o.get("past_due") or 0.0)
+        _rates(r)
+
+
+def _rates(r: dict) -> None:
+    oo = r.get("opening_open") or 0.0
+    r["pastdue_collected_pct_mtd"] = (r.get("collected_pastdue_mtd", 0.0) / oo) if oo > 0 else None
+    worked = (r.get("deductions_resolved_mtd") or 0.0) + (r.get("deductions") or 0.0)
+    r["deductions_resolved_pct_mtd"] = ((r.get("deductions_resolved_mtd") or 0.0) / worked) if worked > 0 else None
+
+
+def _team_rates(team: dict, opening_rows: list[dict]) -> None:
+    team["opening_open"] = sum(float(r.get("open") or 0.0) for r in opening_rows)
+    team["opening_past_due"] = sum(float(r.get("past_due") or 0.0) for r in opening_rows)
+    _rates(team)
 
 
 def _mtd_team(mtd: dict[str, dict]) -> dict:
@@ -818,14 +856,33 @@ _EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
 _EMPTY_RES = pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
 
 
-def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None):
-    """Parse every snapshot and derive the per-day collected/resolved detail frames."""
+def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None,
+             day_cache: dict | None = None, day_keys: dict | None = None, cache_tag=None):
+    """Parse every snapshot and derive the per-day collected/resolved detail frames.
+
+    With ``day_cache`` (a dict the caller keeps), ``day_keys`` ({date: a key that changes when that
+    day's file is replaced}) and ``cache_tag`` (changes when the mapping or analyst map changes), each
+    day's parsed frame and each consecutive pair's day-on-day diff are reused across calls — so a new
+    upload parses one file and diffs one pair instead of redoing the whole history."""
     snaps = sorted(snapshots, key=lambda x: x[0])
     if not snaps:
         raise ValueError("No snapshots to report on.")
+    use_cache = day_cache is not None and day_keys is not None
     parsed: dict[str, pd.DataFrame] = {}
     notes: list[str] = []
     for d, df in snaps:
+        ck = ("parse", day_keys.get(d), cache_tag) if use_cache and day_keys.get(d) is not None else None
+        if ck is not None and ck in day_cache:
+            frame, n = day_cache[ck]
+            if frame is None:
+                if n and n[0] not in notes:
+                    notes.append(n[0])
+                continue
+            parsed[d] = frame
+            for msg in n:
+                if msg not in notes:
+                    notes.append(msg)
+            continue
         try:
             frame, n = parse_snapshot(df, mapping, analyst_map, d)
         except ValueError:
@@ -841,8 +898,13 @@ def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_m
                 except ValueError:
                     frame = None
             if frame is None:
-                notes.append(f"{d}: skipped — couldn't find the open-item amount column in this file.")
+                msg = f"{d}: skipped — couldn't find the open-item amount column in this file."
+                notes.append(msg)
+                if ck is not None:
+                    day_cache[ck] = (None, [msg])
                 continue
+        if ck is not None:
+            day_cache[ck] = (frame, list(n))
         parsed[d] = frame
         for msg in n:
             if msg not in notes:
@@ -851,13 +913,20 @@ def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_m
         raise ValueError("Map the open-amount column (e.g. 'Amount in USD') so the app can value the book.")
     dates = sorted(parsed)
     coll_types = collectible_set(mapping)
-    inv_open = {d: _keyed_open(parsed[d], coll_types) for d in dates}
-    ded_open = {d: _keyed_open(parsed[d][parsed[d]["type"] == "deduction"], None) for d in dates}
     detail_by_day: dict[str, pd.DataFrame] = {dates[0]: _EMPTY_DETAIL}
     resolved_by_day: dict[str, pd.DataFrame] = {dates[0]: _EMPTY_RES}
     for i in range(1, len(dates)):
-        detail_by_day[dates[i]] = _collected_detail(parsed[dates[i - 1]], inv_open[dates[i]], coll_types)
-        resolved_by_day[dates[i]] = _resolved_detail(parsed[dates[i - 1]], ded_open[dates[i]])
+        prev, d = dates[i - 1], dates[i]
+        pk = (("diff", day_keys.get(prev), day_keys.get(d), cache_tag)
+              if use_cache and day_keys.get(prev) is not None and day_keys.get(d) is not None else None)
+        if pk is not None and pk in day_cache:
+            detail_by_day[d], resolved_by_day[d] = day_cache[pk]
+            continue
+        cur = parsed[d]
+        detail_by_day[d] = _collected_detail(parsed[prev], _keyed_open(cur, coll_types), coll_types)
+        resolved_by_day[d] = _resolved_detail(parsed[prev], _keyed_open(cur[cur["type"] == "deduction"], None))
+        if pk is not None:
+            day_cache[pk] = (detail_by_day[d], resolved_by_day[d])
     buckets = order_buckets(pd.concat([parsed[d]["aging_bucket"] for d in dates], ignore_index=True)) \
         if any("aging_bucket" in parsed[d].columns for d in dates) else []
     return dates, parsed, coll_types, detail_by_day, resolved_by_day, buckets, notes
@@ -909,6 +978,12 @@ def run(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
     team.update(_mtd_team(mtd_dim))
     team["month"] = as_of[:7]
     team["mtd_days"] = len(mdates)
+    od = _opening_day(dates, mdates)
+    opening_rows = aggregate(parsed[od], detail_by_day[od], resolved_by_day[od], dimension, coll_types,
+                             filters, None, baseline)
+    _add_rates(rows, {str(r["name"]): r for r in opening_rows})
+    _team_rates(team, opening_rows)
+    team["opening_day"] = od
 
     prior = dates[idx - 1] if idx > 0 else None
     ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
@@ -1096,9 +1171,20 @@ _COLS_LEADER = [
     ("collected_vs_start", "Collected vs month start", "money"),
     ("collected_pastdue", "Collected past due (day)", "money"),
     ("collected_mtd", "Collected (MTD)", "money"), ("collected_pastdue_mtd", "Collected past due (MTD)", "money"),
+    ("opening_open", "Portfolio at month start", "money"),
+    ("pastdue_collected_pct_mtd", "% of portfolio collected from past due (MTD)", "pct"),
     ("deductions_resolved", "Deductions resolved (day)", "money"),
     ("deductions_resolved_mtd", "Deductions resolved (MTD)", "money"),
     ("ptp", "Set to pay", "money"), ("accounts", "Open items", "int"), ("customers", "Customers", "int"),
+]
+# Dispute analysts are judged on the deductions they clear, not on cash collected.
+_COLS_DISPUTE_LEADER = [
+    ("rank", "#", "rank"), ("name", "Dispute analyst", "text"),
+    ("deductions_resolved_pct_mtd", "% of deductions resolved (MTD)", "pct"),
+    ("deductions_resolved_mtd", "Deductions resolved (MTD)", "money"),
+    ("deductions_resolved", "Deductions resolved (day)", "money"),
+    ("deductions", "Deductions still open", "money"), ("deductions_vs_prior", "Open deductions vs last day", "money"),
+    ("deductions_vs_start", "Open deductions vs month start", "money"), ("customers", "Customers", "int"),
 ]
 # The month-trend page: one row per uploaded day of the month.
 _COLS_MONTH = [
@@ -1136,6 +1222,19 @@ _COLS_PTP = [
     ("amount", "Promised to pay", "money"), ("past_due", "Past due", "money"),
     ("aging_bucket", "Aging", "text"), ("status", "Status note", "text"),
 ]
+
+
+def contest_ranked(rows: list[dict], dimension: str) -> list[dict]:
+    """Rows re-ranked the way the analyst contest ranks them: month to date and relative to the
+    portfolio. Dispute analysts by the share of deductions resolved; everyone else by past due
+    collected as a share of their Total AR at the start of the month. Groups with no rate go last."""
+    rate, amt = (("deductions_resolved_pct_mtd", "deductions_resolved_mtd") if dimension == "dispute_analyst"
+                 else ("pastdue_collected_pct_mtd", "collected_pastdue_mtd"))
+    out = sorted((dict(r) for r in rows),
+                 key=lambda r: (r.get(rate) is None, -(r.get(rate) or 0.0), -(r.get(amt) or 0.0)))
+    for i, r in enumerate(out, 1):
+        r["rank"] = i
+    return out
 
 
 def _cols_named(label: str, base=None) -> list[tuple]:
@@ -1197,6 +1296,76 @@ _MONTH_LABELS = [("open", "Total AR"), ("past_due", "Past due"), ("pastdue_pct",
                  ("collected_mtd", "Collected (MTD)"), ("collected_pastdue_mtd", "Collected past due (MTD)")]
 
 
+def _change(now, then):
+    """now − then, or None when either side is missing (e.g. a % on a day with no AR)."""
+    return (now - then) if isinstance(now, (int, float)) and isinstance(then, (int, float)) else None
+
+
+_DELTA_KEYS = ("open", "past_due", "collected", "collected_pastdue", "deductions", "deductions_resolved")
+
+
+def _ref_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, d, dim, filters) -> dict[str, dict]:
+    """A breakdown computed on a reference day (last day, month start, a compare day, opening book)."""
+    if d is None:
+        return {}
+    return {str(r["name"]): r for r in aggregate(parsed[d], detail_by_day[d], resolved_by_day[d],
+                                                 dim, coll_types, filters, None, baseline)}
+
+
+def _breakdown_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, dates, as_of, dim,
+                    filters, compare: str | None = None) -> list[dict]:
+    """Every group of ``dim`` on ``as_of`` with the day figures, month-to-date flows, the contest
+    rates, and each figure's change versus the last uploaded day, versus the first uploaded day of
+    the month and (optionally) versus any chosen ``compare`` day. A change is None when there is no
+    such day; a group missing on the reference day counts as zero there."""
+    idx = dates.index(as_of)
+    mdates = _month_dates(dates, as_of)
+    prior = dates[idx - 1] if idx > 0 else None
+    start = mdates[0] if mdates[0] != as_of else None
+    compare = compare if compare in dates and compare != as_of else None
+    mtd = _flow_rollup([detail_by_day[d] for d in mdates], [resolved_by_day[d] for d in mdates], dim, filters)
+    refs = {"prior": _ref_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, prior, dim, filters),
+            "start": _ref_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, start, dim, filters),
+            "cmp": _ref_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, compare, dim, filters)}
+    have = {"prior": prior is not None, "start": start is not None, "cmp": compare is not None}
+    rows = []
+    for r in aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of], dim, coll_types,
+                       filters, None, baseline, want_buckets=True):
+        name = str(r["name"])
+        row = {**_derive(r), **mtd.get(name, _ZERO_MTD)}
+        for tag, suffix in (("prior", "vs_prior"), ("start", "vs_start"), ("cmp", "vs_compare")):
+            ref = refs[tag].get(name)
+            for k in _DELTA_KEYS:
+                row[f"{k}_{suffix}"] = (row[k] - (ref[k] if ref else 0.0)) if have[tag] else None
+        rows.append(row)
+    _add_rates(rows, _ref_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline,
+                               _opening_day(dates, mdates), dim, filters))
+    return rows
+
+
+def breakdown(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
+              dimension: str = "credit_analyst", as_of: str | None = None, compare: str | None = None,
+              filters: list[dict] | None = None, baseline: dict | None = None,
+              prepared: tuple | None = None) -> dict:
+    """The Breakdown page: any dimension, with changes vs last day / month start / a chosen day."""
+    dates, parsed, coll_types, detail_by_day, resolved_by_day, _b, notes = prepared or _prepare(snapshots, mapping, analyst_map)
+    as_of = as_of or dates[-1]
+    if as_of not in dates:
+        raise ValueError(f"No snapshot for {as_of}.")
+    if dimension not in {d["key"] for d in DIMENSIONS}:
+        dimension = "credit_analyst"
+    idx = dates.index(as_of)
+    mdates = _month_dates(dates, as_of)
+    rows = _breakdown_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline or DEFAULT_BASELINE,
+                           dates, as_of, dimension, filters, compare)
+    return {"as_of": as_of, "dimension": dimension, "dim_label": DIM_LABEL.get(dimension, dimension),
+            "prior": dates[idx - 1] if idx > 0 else None,
+            "month_start": mdates[0] if mdates[0] != as_of else None,
+            "compare": compare if compare in dates and compare != as_of else None,
+            "periods": dates, "rows": rows, "dimensions": _present_dims(parsed[as_of]) or DIMENSIONS,
+            "notes": notes}
+
+
 def _month_block(tot_by_day: dict[str, dict], mdates: list[str], as_of: str) -> dict:
     """The month-trend page: every uploaded day of the month up to ``as_of``, with month-to-date
     running totals, and the selected day's change versus the last uploaded day and versus the first
@@ -1212,14 +1381,14 @@ def _month_block(tot_by_day: dict[str, dict], mdates: list[str], as_of: str) -> 
                      "deductions_resolved_mtd": cum["deductions_resolved"]})
     for i, row in enumerate(days):          # every day against the day before and against the first day
         for k in _MONTH_COMPARE_KEYS:
-            row[f"{k}_vs_prior"] = (row[k] - days[i - 1][k]) if i > 0 else None
-            row[f"{k}_vs_start"] = (row[k] - days[0][k]) if i > 0 else None
+            row[f"{k}_vs_prior"] = _change(row[k], days[i - 1][k]) if i > 0 else None
+            row[f"{k}_vs_start"] = _change(row[k], days[0][k]) if i > 0 else None
     cur = days[-1]
     prev = days[-2] if len(days) > 1 else None
     first = days[0] if len(days) > 1 else None
     compare = {k: {"value": cur[k],
-                   "vs_prior": (cur[k] - prev[k]) if prev else None,
-                   "vs_start": (cur[k] - first[k]) if first else None}
+                   "vs_prior": _change(cur[k], prev[k]) if prev else None,
+                   "vs_start": _change(cur[k], first[k]) if first else None}
                for k in _MONTH_COMPARE_KEYS}
     return {"month": as_of[:7], "as_of": as_of, "days_uploaded": len(days),
             "first_day": days[0]["date"], "days": days, "compare": compare}
@@ -1227,21 +1396,23 @@ def _month_block(tot_by_day: dict[str, dict], mdates: list[str], as_of: str) -> 
 
 def _reason_table(day_frame: pd.DataFrame, mtd_frames: list[pd.DataFrame], keys: list[str]) -> list[dict]:
     """Deductions resolved grouped by reason (optionally within each dispute analyst): the selected day
-    and the month to date. Rows without a reason come out as ``NO_REASON``."""
-    mtd_parts = [f for f in mtd_frames if len(f) and "deduction_reason" in f.columns]
+    and the month to date. Rows without a reason come out as ``NO_REASON``. A day with nothing
+    resolved still lists the month's reasons, with zero for the day."""
+    cols = [*keys, "resolved"]
+    mtd_parts = [f[cols] for f in mtd_frames if len(f) and all(c in f.columns for c in cols)]
     if not mtd_parts:
         return []
-    mtd = pd.concat(mtd_parts, ignore_index=True).groupby(keys)["resolved"].sum().rename("resolved_mtd")
-    if len(day_frame) and "deduction_reason" in day_frame.columns:
-        day = day_frame.groupby(keys)["resolved"].sum().rename("resolved")
+    mtd = (pd.concat(mtd_parts, ignore_index=True).groupby(keys, as_index=False)["resolved"].sum()
+           .rename(columns={"resolved": "resolved_mtd"}))
+    if len(day_frame) and all(c in day_frame.columns for c in cols):
+        day = day_frame[cols].groupby(keys, as_index=False)["resolved"].sum()
+        table = mtd.merge(day, on=keys, how="left")
     else:
-        day = pd.Series(dtype=float, name="resolved")
-    table = pd.concat([day, mtd], axis=1).fillna(0.0).reset_index()
-    rows = []
-    for _, r in table.sort_values("resolved_mtd", ascending=False).iterrows():
-        rows.append({**{k: str(r[k]) for k in keys},
-                     "resolved": float(r["resolved"]), "resolved_mtd": float(r["resolved_mtd"])})
-    return rows
+        table = mtd.assign(resolved=0.0)
+    table["resolved"] = table["resolved"].fillna(0.0)
+    table = table.sort_values("resolved_mtd", ascending=False)
+    return [{**{k: str(r[k]) for k in keys}, "resolved": float(r["resolved"]),
+             "resolved_mtd": float(r["resolved_mtd"])} for r in table.to_dict("records")]
 
 
 def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
@@ -1262,29 +1433,14 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
     res_m = [resolved_by_day[d] for d in mdates]
 
     prior = dates[idx - 1] if idx > 0 else None
-    start_day = mdates[0]
+    open_day = _opening_day(dates, mdates)
 
     def ref_rows(d: str | None, dim: str) -> dict[str, dict]:
-        """The same breakdown computed on a reference day (last day, or the first day of the month)."""
-        if d is None:
-            return {}
-        return {str(r["name"]): r for r in aggregate(parsed[d], detail_by_day[d], resolved_by_day[d],
-                                                     dim, coll_types, None, None, baseline)}
+        return _ref_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, d, dim, None)
 
     def by(dim: str, limit: int | None = None) -> list[dict]:
-        mtd = _flow_rollup(det_m, res_m, dim, None)
-        p_rows = ref_rows(prior, dim)
-        s_rows = ref_rows(start_day if start_day != as_of else None, dim)
-        rows = []
-        for r in aggregate(parsed[as_of], detail_by_day[as_of], resolved_by_day[as_of],
-                           dim, coll_types, None, None, baseline, want_buckets=True):
-            row = {**_derive(r), **mtd.get(str(r["name"]), _ZERO_MTD)}
-            pr, sr = p_rows.get(str(r["name"])), s_rows.get(str(r["name"]))
-            for k in ("open", "past_due", "collected"):
-                # change vs the last day, and vs the first day of the month (None when there is no such day)
-                row[f"{k}_vs_prior"] = (row[k] - (pr[k] if pr else 0.0)) if prior else None
-                row[f"{k}_vs_start"] = (row[k] - (sr[k] if sr else 0.0)) if start_day != as_of else None
-            rows.append(row)
+        rows = _breakdown_rows(parsed, detail_by_day, resolved_by_day, coll_types, baseline, dates,
+                               as_of, dim, None)
         return rows[:limit] if limit else rows
 
     def day_totals(d: str) -> dict:
@@ -1297,7 +1453,8 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
     tot_by_day = {d: day_totals(d) for d in dates}
     overall = {**_derive(tot_by_day[as_of]),
                **_mtd_team(_flow_rollup(det_m, res_m, "credit_analyst", None)),
-               "month": as_of[:7], "mtd_days": len(mdates)}
+               "month": as_of[:7], "mtd_days": len(mdates), "opening_day": open_day}
+    _team_rates(overall, list(ref_rows(open_day, "credit_analyst").values()))
     overall_prior = _derive(tot_by_day[prior]) if prior else None
     customers_all = by("customer")
     ins = _insights_block(parsed, detail_by_day, resolved_by_day, coll_types, baseline, as_of, prior,
@@ -1624,8 +1781,9 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
             f'{_table(cmp_rows, [("name", "Measure", "text"), ("value", "Today", "money"), ("vs_prior", "vs last day", "money"), ("vs_start", "vs month start", "money")], cur)}</div>'
             f'<div class="card"><h3>Day by day</h3>{_table(mdays, _COLS_MONTH, cur)}</div>')
 
-    disp = section("By dispute analyst", report.get("dispute_analysts", []), lead("Dispute analyst"),
-                   "deductions", "deductions_resolved") if report.get("has_dispute") else ""
+    disp = section("By dispute analyst — ranked by % of deductions resolved (MTD)",
+                   contest_ranked(report.get("dispute_analysts", []), "dispute_analyst"), _COLS_DISPUTE_LEADER,
+                   "deductions_resolved_mtd", "deductions") if report.get("has_dispute") else ""
     reasons = ""
     if report.get("has_reason"):
         reasons = (f'<h2>Deductions resolved by reason</h2>'
@@ -1678,7 +1836,9 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
         f"{top5}{region}{country}"
         "<h2>By credit analyst</h2>"
         f'<div class="card"><h3>Total AR by analyst (past due overlaid)</h3>{_svg_hbars(report.get("credit_analysts", []), cur, "open", "past_due")}</div>'
-        f"{_table(report.get('credit_analysts', []), lead('Credit analyst'), cur)}"
+        f"<div class=\"sub\">Ranked by % of portfolio collected from past due, month to date (past due collected "
+        f"this month ÷ the analyst's Total AR at the start of the month).</div>"
+        f"{_table(contest_ranked(report.get('credit_analysts', []), 'credit_analyst'), lead('Credit analyst'), cur)}"
         f"{disp}{reasons}{plant}{cg}{cust}{ptp}"
         f'<div class="foot">CloseLoop AR · generated {_esc(gen)} · figures in {_esc(cur)}. '
         "Total AR is the full open-item amount column (net of credit memos and deductions); past due is "
@@ -1747,7 +1907,10 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         keys = [k for k, _l, _ki in cols]
         kinds = [ki for _k, _l, ki in cols]
         cat_col = (kinds.index("text") + 1) if "text" in kinds else 1
-        val_col = (keys.index("open") + 1) if "open" in keys else cat_col + 1
+        val_key = next((k for k in ("open", "deductions_resolved_mtd") if k in keys), None)
+        val_col = (keys.index(val_key) + 1) if val_key else cat_col + 1
+        if val_key == "deductions_resolved_mtd" and title == "Total AR (ranked)":
+            title = "Deductions resolved, month to date"
         chart = BarChart()
         chart.type = "bar"
         chart.title = title
@@ -1905,9 +2068,11 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         write_table(mw, 4, [("name", "Measure", "text"), ("value", "Today", "money"),
                             ("vs_prior", "vs last day", "money"), ("vs_start", "vs month start", "money")], cmp_rows)
         mw.column_dimensions["A"].width = 30
-    dim_sheet("By credit analyst", report.get("credit_analysts", []), lead("Credit analyst"))
+    dim_sheet("By credit analyst", contest_ranked(report.get("credit_analysts", []), "credit_analyst"),
+              lead("Credit analyst"))
     if report.get("has_dispute"):
-        dim_sheet("By dispute analyst", report.get("dispute_analysts", []), lead("Dispute analyst"))
+        dim_sheet("By dispute analyst", contest_ranked(report.get("dispute_analysts", []), "dispute_analyst"),
+                  _COLS_DISPUTE_LEADER)
     if report.get("has_region"):
         dim_sheet("By region", report.get("regions", []), lead("Region"))
     if report.get("has_country"):
