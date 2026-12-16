@@ -528,3 +528,36 @@ def test_contest_rates_are_month_to_date_share_of_the_opening_book():
     lead = ar.leadership(snaps, _mapping(), _analyst_map())
     got = {r["name"]: r["pastdue_collected_pct_mtd"] for r in lead["credit_analysts"]}
     assert got["Bob"] == pytest.approx(0.4) and got["Alice"] == pytest.approx(20 / 60)
+
+
+def test_collections_after_an_upload_gap_are_timed_against_the_due_date():
+    """The real-data case: uploads on 12-01 and 12-11 only. An invoice that was "Future" on 12-01 and
+    fell due on 12-05 was paid on time — it must not read as an early payment from the Future bucket."""
+    m = {**_mapping(), "due_date": "Net Due Date"}
+
+    def snap(rows):
+        cols = ["Account", "Name 1", "Document Number", "Document Type", "Overdue / Current-Future",
+                "Region", "Plant", "Amount in USD", "Net Due Date"]
+        return pd.DataFrame(rows, columns=cols)
+
+    d1 = snap([["100", "Acme", "ONTIME", "DR", "Future", "NA", "P1", 500, "2026-12-05"],   # falls due in the gap
+               ["100", "Acme", "EARLY", "DR", "Future", "NA", "P1", 300, "2026-12-30"],    # still not due on 12-11
+               ["200", "Globex", "LATE", "DR", "Overdue", "EU", "P2", 200, "2026-11-01"],  # already past due
+               ["200", "Globex", "OPEN", "DR", "Overdue", "EU", "P2", 100, "2026-11-10"]])
+    d2 = snap([["200", "Globex", "OPEN", "DR", "Overdue", "EU", "P2", 100, "2026-11-10"]])
+    snaps = [("2026-12-01", d1), ("2026-12-11", d2)]
+    lead = ar.leadership(snaps, m, _analyst_map())
+    co = lead["collections"]
+    timing = {t["key"]: t["amount"] for t in co["timing"]}
+    assert timing == {"late": 200, "on_time": 500, "early": 300}
+    assert sum(timing.values()) == co["kpis"]["collected_mtd"] == 1000
+    # the 12-11 upload carries ten days of collections, and says so; 12-01 is the baseline
+    days = {d["date"]: d for d in co["days"]}
+    assert days["2026-12-11"]["gap_days"] == 10 and days["2026-12-11"]["since"] == "2026-12-01"
+    assert days["2026-12-01"]["baseline"] and days["2026-12-01"]["collected"] is None
+    # of the 300 past due at month start, 200 has been cleared
+    op = co["opening_pastdue"]
+    assert op["opening_past_due"] == 300 and op["cleared"] == 200 and op["pct"] == pytest.approx(2 / 3)
+    # without a due date the app can't tell on time from early, and says so
+    no_due = ar.leadership([(d, f.drop(columns=["Net Due Date"])) for d, f in snaps], _mapping(), _analyst_map())
+    assert {t["key"]: t["amount"] for t in no_due["collections"]["timing"]} == {"late": 200, "not_due": 800}

@@ -486,6 +486,12 @@ def parse_snapshot(df: pd.DataFrame, mapping: dict, analyst_map: dict | None, as
         data["aging_bucket"] = overdue.map({True: "Past due", False: "Current"})
     # customer dimension = name (fall back to number)
     data["customer"] = data["customer"].replace("(blank)", _BLANK)
+    # Due date per item, so a collection can be timed against it (paid early / on time / late).
+    due_col, days_col, aod = _col(df, mapping, "due_date"), _col(df, mapping, "days"), _as_of_date(as_of)
+    if due_col is not None:
+        data["due"] = _dates(due_col)
+    elif days_col is not None and aod is not None:
+        data["due"] = pd.Timestamp(aod) - pd.to_timedelta(_num(days_col).fillna(0), unit="D")
 
     frame = pd.DataFrame(data, index=df.index)
     # The row key for day-on-day matching: document number, else customer+running index.
@@ -539,12 +545,24 @@ def _keyed_open(frame: pd.DataFrame, types: set[str] | None) -> pd.Series:
     return sel.groupby("key")["open"].sum()
 
 
-def _collected_detail(prior: pd.DataFrame, cur_open: pd.Series, coll_types: set[str] | None) -> pd.DataFrame:
+# How a collection relates to its due date. The bucket alone can't say this when uploads are days
+# apart: an invoice "not yet due" on the last upload may have fallen due, and been paid on time, since.
+TIMING = [
+    ("late", "Paid from past due", "was already past due on the previous upload"),
+    ("on_time", "Paid on time (fell due)", "not yet due on the previous upload, due by this one — paid on or around its due date"),
+    ("early", "Paid early", "still not due on the day it dropped off the report"),
+    ("not_due", "Not yet due (no due date)", "map the Net due date (or Days past due) column to split this into on time vs early"),
+]
+TIMING_LABEL = {k: lbl for k, lbl, _n in TIMING}
+
+
+def _collected_detail(prior: pd.DataFrame, cur_open: pd.Series, coll_types: set[str] | None,
+                      cur_date: str | None = None) -> pd.DataFrame:
     """Per-key collection (drop in the invoice book) carrying the prior day's bucket and every dimension,
     so collections can be rolled up by analyst, region, … and split by aging bucket."""
     pri_inv = prior if coll_types is None else prior[prior["type"].isin(coll_types)]
     if not len(pri_inv):
-        return pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
+        return pd.DataFrame(columns=["collected", "bucket", "timing", *_DIM_KEYS])
     firsts = pri_inv.sort_values("open", ascending=False).groupby("key").first()
     g = pri_inv.groupby("key")["open"].sum().to_frame("was")
     g["now"] = cur_open.reindex(g.index).fillna(0.0) if len(cur_open) else 0.0
@@ -552,7 +570,19 @@ def _collected_detail(prior: pd.DataFrame, cur_open: pd.Series, coll_types: set[
     g["bucket"] = firsts["aging_bucket"].reindex(g.index)
     for dim in _DIM_KEYS:
         g[dim] = firsts[dim].reindex(g.index) if dim in firsts.columns else _BLANK
-    return g[g["collected"] > 0.004].reset_index(drop=True)
+    g = g[g["collected"] > 0.004]
+    late = map_unique(g["bucket"].astype(str), lambda u: ~u.map(_is_current_bucket).astype(bool)).astype(bool)
+    timing = pd.Series("not_due", index=g.index, dtype=object)
+    cd = _as_of_date(cur_date) if cur_date else None
+    if "due" in firsts.columns and cd is not None:
+        due = pd.to_datetime(firsts["due"].reindex(g.index), errors="coerce")
+        known = due.notna()
+        fell_due = known & (due <= pd.Timestamp(cd))
+        timing[known & fell_due] = "on_time"
+        timing[known & ~fell_due] = "early"
+    timing[late] = "late"
+    g["timing"] = timing
+    return g.reset_index(drop=True)
 
 
 def _resolved_detail(prior: pd.DataFrame, cur_open: pd.Series) -> pd.DataFrame:
@@ -852,7 +882,7 @@ def reconciliation(today: pd.DataFrame, mapping: dict) -> dict:
 
 
 # ---------------------------------------------------------------- the report
-_EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", *_DIM_KEYS])
+_EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", "timing", *_DIM_KEYS])
 _EMPTY_RES = pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
 
 
@@ -923,7 +953,7 @@ def _prepare(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_m
             detail_by_day[d], resolved_by_day[d] = day_cache[pk]
             continue
         cur = parsed[d]
-        detail_by_day[d] = _collected_detail(parsed[prev], _keyed_open(cur, coll_types), coll_types)
+        detail_by_day[d] = _collected_detail(parsed[prev], _keyed_open(cur, coll_types), coll_types, d)
         resolved_by_day[d] = _resolved_detail(parsed[prev], _keyed_open(cur[cur["type"] == "deduction"], None))
         if pk is not None:
             day_cache[pk] = (detail_by_day[d], resolved_by_day[d])
@@ -1250,6 +1280,8 @@ _COLS_REASON_FULL = [
     ("deductions_resolved_pct_mtd", "% resolved (MTD)", "pct"),
 ]
 _COLS_BUCKET = [("bucket", "Aging bucket", "text"), ("amount", "Amount", "money"), ("share", "Share", "pct")]
+_COLS_TIMING = [("name", "How it was paid", "text"), ("amount", "Collected (MTD)", "money"), ("share", "Share", "pct"),
+                ("note", "Meaning", "text")]
 _COLS_PTP_BUCKET = [
     ("bucket", "Aging bucket", "text"), ("amount", "Promised to pay", "money"), ("share", "Share", "pct"),
     ("accounts", "Items", "int"), ("customers", "Customers", "int"), ("when", "When it should be collected", "text"),
@@ -1525,8 +1557,54 @@ def _bucket_rollup(frames: list[pd.DataFrame], value: str) -> list[dict]:
             for b in order_buckets(s.index) if abs(float(s[b])) > 0.004]
 
 
+def _timing_rollup(frames: list[pd.DataFrame]) -> list[dict]:
+    parts = [f[["timing", "collected"]] for f in frames if len(f) and "timing" in f.columns]
+    if not parts:
+        return []
+    s = pd.concat(parts, ignore_index=True).groupby("timing")["collected"].sum()
+    total = float(s.sum())
+    return [{"key": k, "name": lbl, "note": note, "amount": float(s.get(k, 0.0)),
+             "share": float(s.get(k, 0.0)) / total if total else None}
+            for k, lbl, note in TIMING if float(s.get(k, 0.0)) > 0.004]
+
+
+def _upload_days(dates: list[str], mdates: list[str], month_days: list[dict]) -> list[dict]:
+    """The month's uploads with how many calendar days each one's collections cover. Collections are the
+    drop since the previous upload, so after a gap one upload carries several days of cash."""
+    out = []
+    by = {d["date"]: d for d in month_days}
+    for d in mdates:
+        i = dates.index(d)
+        prev = dates[i - 1] if i > 0 else None
+        a, b = _as_of_date(prev) if prev else None, _as_of_date(d)
+        gap = (b - a).days if (a and b) else None
+        row = {k: by.get(d, {}).get(k) for k in ("collected", "collected_pastdue", "collected_mtd",
+                                                  "collected_pastdue_mtd")}
+        row.update({"date": d, "since": prev, "gap_days": gap, "baseline": prev is None})
+        if prev is None:
+            row["collected"] = row["collected_pastdue"] = None   # first file ever: nothing to compare with
+        out.append(row)
+    return out
+
+
+def _opening_pastdue_cleared(opening: pd.DataFrame, today: pd.DataFrame, coll_types: set[str] | None) -> dict:
+    """Of the items that were past due at the start of the month, how much has been cleared since —
+    bounded 0–100%, unlike past-due collections over the whole book."""
+    o = opening if coll_types is None else opening[opening["type"].isin(coll_types)]
+    o = o[o["past"] > 0]
+    start = float(o["past"].sum())
+    if start <= 0:
+        return {"opening_past_due": 0.0, "cleared": 0.0, "pct": None}
+    was = o.groupby("key")["past"].sum()
+    now = _keyed_open(today, coll_types).reindex(was.index).fillna(0.0)
+    cleared = float((was - now.clip(lower=0.0)).clip(lower=0.0).sum())
+    return {"opening_past_due": start, "cleared": cleared, "pct": cleared / start}
+
+
 def _collections_pack(overall: dict, det_m: list[pd.DataFrame], det_day: pd.DataFrame,
-                      by_dim: dict[str, list[dict]], customers: list[dict], month: dict) -> dict:
+                      by_dim: dict[str, list[dict]], customers: list[dict], month: dict,
+                      dates: list[str] | None = None, mdates: list[str] | None = None,
+                      opening_pd: dict | None = None) -> dict:
     """Where this month's cash came from: which aging buckets, regions, plants, analysts and customers.
     Every table is sorted by collected month to date and carries each group's share of the total."""
     mtd = float(overall.get("collected_mtd") or 0.0)
@@ -1553,9 +1631,13 @@ def _collections_pack(overall: dict, det_m: list[pd.DataFrame], det_day: pd.Data
             "past_due": float(overall.get("past_due") or 0.0), "open": float(overall.get("open") or 0.0),
             "paying_customers": len(paying), "days": int(overall.get("mtd_days") or 0),
             "ptp": float(overall.get("ptp") or 0.0),
+            "opening_pastdue_cleared_pct": (opening_pd or {}).get("pct"),
         },
-        "days": [{k: d.get(k) for k in ("date", "collected", "collected_pastdue", "collected_mtd",
-                                        "collected_pastdue_mtd")} for d in (month.get("days") or [])],
+        "days": _upload_days(dates or [], mdates or [], month.get("days") or []) if dates else
+        [{k: d.get(k) for k in ("date", "collected", "collected_pastdue", "collected_mtd",
+                                "collected_pastdue_mtd")} for d in (month.get("days") or [])],
+        "timing": _timing_rollup(det_m), "timing_day": _timing_rollup([det_day]),
+        "opening_pastdue": opening_pd or {},
         "by_bucket": _bucket_rollup(det_m, "collected"),
         "by_bucket_day": _bucket_rollup([det_day], "collected"),
         "dims": [{"key": k, "label": DIM_LABEL.get(k, k), "rows": ranked(v)} for k, v in by_dim.items() if v],
@@ -1684,7 +1766,8 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
         "collections": _collections_pack(
             overall, det_m, detail_by_day[as_of],
             {k: full[k] for k in ("region", "country", "plant", "bu", "customer_group", "credit_analyst") if k in full},
-            customers_all, month),
+            customers_all, month, dates, mdates,
+            _opening_pastdue_cleared(parsed[open_day], parsed[as_of], coll_types) if open_day != as_of else None),
         "disputes": _disputes_pack(
             overall, parsed[as_of], parsed[open_day], res_m, resolved_by_day[as_of], tot_by_day, mdates,
             {k: full[k] for k in ("dispute_analyst", "region", "country", "plant", "customer_group") if k in full},
@@ -2056,11 +2139,22 @@ def to_html(report: dict, company: str = "", currency: str = "USD") -> str:
     coll_sec = ""
     if co:
         ck = co.get("kpis", {})
+        opd = co.get("opening_pastdue") or {}
+        opd_line = (f'<div class="sub">Month-start past due cleared: <b>{opd["pct"] * 100:.1f}%</b> — '
+                    f'{_esc(_nice_money(opd.get("cleared"), cur))} of {_esc(_nice_money(opd.get("opening_past_due"), cur))}</div>'
+                    if isinstance(opd.get("pct"), (int, float)) else "")
+        gaps = [d for d in co.get("days", []) if (d.get("gap_days") or 0) > 1]
+        gap_line = ('<div class="note">' + "; ".join(
+            f"{_esc(d['date'])} covers {d['gap_days']} days of collections (since {_esc(d.get('since') or '')}) — no uploads in between"
+            for d in gaps) + ".</div>") if gaps else ""
         coll_sec = ("<h2>Collections — month to date</h2>"
                     f'<div class="sub">{_esc(_nice_money(ck.get("collected_mtd"), cur))} collected this month, '
                     f'{_esc(_nice_money(ck.get("collected_pastdue_mtd"), cur))} of it from past due · '
                     f'{ck.get("paying_customers", 0)} customer(s) paid</div>'
-                    f'<div class="card"><h3>Where the cash came from — aging bucket</h3>'
+                    f"{opd_line}{gap_line}"
+                    f'<div class="card"><h3>How the cash came in — against the due date</h3>'
+                    f'{_table(co.get("timing", []), _COLS_TIMING, cur)}</div>'
+                    f'<div class="card"><h3>Aging bucket on the previous upload</h3>'
                     f'{_table(co.get("by_bucket", []), _cols_named("Aging bucket", _COLS_BUCKET), cur)}</div>')
         for d in co.get("dims", []):
             coll_sec += section(f"Collected by {d['label'].lower()}", d["rows"], _cols_named(d["label"], _COLS_COLLECT),
@@ -2387,6 +2481,8 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         dim_sheet("Collections by bucket", co.get("by_bucket", []), _COLS_BUCKET, chart_key="amount",
                   note=f"Collected this month by the aging bucket the item was in · {int(ck.get('collected_mtd') or 0):,} "
                        f"{cur} collected, {int(ck.get('collected_pastdue_mtd') or 0):,} from past due")
+        dim_sheet("Collections timing", co.get("timing", []), _COLS_TIMING, chart_key="amount",
+                  note="How this month's cash came in against each item's due date")
         for d in co.get("dims", []):
             dim_sheet(f"Collected by {d['label']}", d["rows"], _cols_named(d["label"], _COLS_COLLECT),
                       chart_key="collected_mtd")

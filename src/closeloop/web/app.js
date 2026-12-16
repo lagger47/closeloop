@@ -138,10 +138,14 @@ function divBars(rows, { value = "delta", label = "name", fmt = money, goodDown 
   return `<div class="hchart">${svg}</svg></div>`;
 }
 
-function lineChart(points, series, { h = 230, drill = null } = {}) {
+function lineChart(points, series, { h = 230, drill = null, dated = false } = {}) {
   if (!points.length) return `<p class="muted">No history yet.</p>`;
   const g = { w: 760, padL: 56, padR: 16 }, padT = 14, padB = 28;
-  const xs = points.map((_, i) => g.padL + (i / Math.max(1, points.length - 1)) * (g.w - g.padL - g.padR));
+  // dated: space points by calendar date, so a 10-day gap between uploads looks like 10 days
+  const ts = points.map((p) => Date.parse(p.date));
+  const useDates = dated && ts.every((t) => !Number.isNaN(t)) && ts[ts.length - 1] > ts[0];
+  const xs = points.map((_, i) => g.padL + (useDates ? (ts[i] - ts[0]) / (ts[ts.length - 1] - ts[0])
+    : i / Math.max(1, points.length - 1)) * (g.w - g.padL - g.padR));
   const allVals = series.flatMap((s) => points.map((p) => p[s.key] || 0));
   const hi = Math.max(1, ...allVals), lo = Math.min(0, ...allVals);
   const y = (v) => padT + (1 - (v - lo) / (hi - lo || 1)) * (h - padT - padB);
@@ -159,14 +163,22 @@ function lineChart(points, series, { h = 230, drill = null } = {}) {
   });
   series.forEach((s, si) => {
     const c = s.color || SERIES[si % SERIES.length];
-    const d = points.map((p, i) => `${i ? "L" : "M"}${xs[i].toFixed(1)},${y(p[s.key] || 0).toFixed(1)}`).join(" ");
+    let started = false;
+    const d = points.map((p, i) => {
+      if (p[s.key] == null) { started = false; return ""; }           // a missing value breaks the line
+      const cmd = started ? "L" : "M"; started = true;
+      return `${cmd}${xs[i].toFixed(1)},${y(p[s.key]).toFixed(1)}`;
+    }).join(" ");
     svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
     points.forEach((p, i) => {
-      svg += `<circle class="${drill ? "ck " : ""}pt" cx="${xs[i].toFixed(1)}" cy="${y(p[s.key] || 0).toFixed(1)}" r="${s.dash ? 2 : 3}" fill="${c}"${dayAttr ? dayAttr[i] : ""}><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key] || 0, { precise: true }))}</title></circle>`;
+      if (p[s.key] == null) return;
+      const note = s.note ? s.note(p) : "";
+      svg += `<circle class="${drill ? "ck " : ""}pt" cx="${xs[i].toFixed(1)}" cy="${y(p[s.key]).toFixed(1)}" r="${s.dash ? 3 : 3}" fill="${c}"${dayAttr ? dayAttr[i] : ""}><title>${esc(p.date)} · ${esc(s.label)}: ${esc(money(p[s.key], { precise: true }))}${note ? " — " + esc(note) : ""}</title></circle>`;
     });
   });
   points.forEach((p, i) => {
-    if (i % Math.ceil(points.length / 7) === 0 || i === points.length - 1)
+    const tooClose = useDates && i > 0 && i < points.length - 1 && xs[i + 1] - xs[i] < 34;
+    if ((useDates ? !tooClose : i % Math.ceil(points.length / 7) === 0) || i === points.length - 1)
       svg += `<text class="bl" x="${xs[i]}" y="${h - 8}" text-anchor="middle">${esc((p.date || "").slice(5))}</text>`;
   });
   svg += `</svg>`;
@@ -939,9 +951,9 @@ async function panelMonth() {
     </div>
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>Total AR &amp; past due by day</h3></div>
-        ${lineChart(days, [{ key: "open", label: "Total AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }], { drill: (p, i) => dayDrill(p, i, days) })}</div>
+        ${lineChart(days, [{ key: "open", label: "Total AR", color: C_AR }, { key: "past_due", label: "Past due", color: C_PASTDUE }], { drill: (p, i) => dayDrill(p, i, days), dated: true })}</div>
       <div class="card"><div class="card-head"><h3>Collected by day and month-to-date</h3></div>
-        ${lineChart(days, [{ key: "collected_mtd", label: "Collected (MTD)", color: C_COLLECT }, { key: "collected", label: "Collected (day)", color: C_AR }], { drill: (p, i) => dayDrill(p, i, days) })}</div>
+        ${lineChart(days, [{ key: "collected_mtd", label: "Collected (MTD)", color: C_COLLECT }, { key: "collected", label: "Collected (day)", color: C_AR }], { drill: (p, i) => dayDrill(p, i, days), dated: true })}</div>
     </div>
     <div class="card"><div class="card-head"><div><h3>Day by day</h3>
       <p class="sub">Each day against the day before, and against the first day of the month.</p></div></div>
@@ -1065,6 +1077,7 @@ function ptpAnalystTable(p) {
 /* ------------------------------------------------------------------ leader view: collections
    Everything about this month's cash: how much, how much from past due, which aging buckets it came
    from, and which regions / plants / analysts / customers brought it in — plus what is promised next. */
+const C_DAY = "#d97706";   // amber: per-upload figures, distinct from the green month-to-date line
 const COLS_COLLECT = [
   ["collected_mtd", "Collected (MTD)", "money"], ["share_mtd", "Share of month", "pct"],
   ["collected_pastdue_mtd", "From past due (MTD)", "money"], ["collected", "Collected (day)", "money"],
@@ -1081,6 +1094,13 @@ async function panelCollections() {
   if (panelStale(seq)) return;
   state.leaderCache = L;
   const C = L.collections || {}, k = C.kpis || {}, p = L.ptp || {};
+  const days = C.days || [];
+  const last = days[days.length - 1] || {};
+  const multi = (d) => d && d.gap_days > 1;
+  const span = (d) => `covers ${d.gap_days} days of collections (${(d.since || "").slice(5)} → ${(d.date || "").slice(5)}), no uploads in between`;
+  const gaps = days.filter(multi);
+  const op = C.opening_pastdue || {};
+  const timing = C.timing || [];
   const mon = monthLabel((L.month || {}).month || (L.as_of || "").slice(0, 7));
   const dayLbl = esc((L.period_labels && L.period_labels[L.as_of]) || L.as_of);
   const buckets = (C.by_bucket || []).map((b) => ({ ...b, name: b.bucket }));
@@ -1099,17 +1119,27 @@ async function panelCollections() {
     </div>
     <div class="kpis">
       ${kpi("Collected this month", money(k.collected_mtd || 0), `<span class="delta-ctx">${money(k.collected_pastdue_mtd || 0, { compact: true })} from past due${k.pastdue_share_mtd != null ? ` (${pct(k.pastdue_share_mtd)})` : ""}</span>`)}
-      ${kpi("Collected today", money(k.collected || 0), `<span class="delta-ctx">${money(k.collected_pastdue || 0, { compact: true })} from past due</span>`)}
-      ${kpi("Past due collected vs book", k.pastdue_collected_pct_mtd == null ? "—" : pct(k.pastdue_collected_pct_mtd), `<span class="delta-ctx">of the ${money(k.opening_open || 0, { compact: true })} book at month start</span>`)}
+      ${kpi(multi(last) ? `Collected since ${esc((last.since || "").slice(5))} (${last.gap_days} days)` : "Collected today", money(k.collected || 0), `<span class="delta-ctx">${money(k.collected_pastdue || 0, { compact: true })} from past due${multi(last) ? ` · ${last.gap_days} days of collections in one upload` : ""}</span>`)}
+      ${kpi("Month-start past due cleared", op.pct == null ? "—" : pct(op.pct), op.pct == null ? `<span class="delta-ctx">needs an earlier upload this month</span>` : `<span class="delta-ctx">${money(op.cleared || 0, { compact: true })} of the ${money(op.opening_past_due || 0, { compact: true })} past due at month start</span>`)}
       ${kpi("Past due still open", money(k.past_due || 0), `<span class="delta-ctx">of ${money(k.open || 0, { compact: true })} Total AR</span>`)}
       ${L.has_ptp ? kpi("Promised to pay", money(p.total || 0), `<span class="delta-ctx">${money(p.current || 0, { compact: true })} not yet due · ${money(p.past_due || 0, { compact: true })} past due</span>`) : ""}
       ${kpi("Customers who paid", num(k.paying_customers || 0), `<span class="delta-ctx">this month</span>`)}
     </div>
+    <div class="card chart-wide"><div class="card-head"><div><h3>Collected per upload and month to date</h3>
+      <p class="sub">Each point is the cash collected since the previous upload, placed on its real date.</p></div></div>
+      ${lineChart(days, [{ key: "collected_mtd", label: "Collected (MTD)", color: C_COLLECT },
+        { key: "collected", label: "Collected since previous upload", color: C_DAY, dash: true, note: (d) => (multi(d) ? span(d) : "") }], { dated: true })}
+      ${gaps.length ? `<p class="gap-note">⚠ ${gaps.map((d) => `<b>${esc(d.date.slice(5))}</b> ${esc(span(d))}`).join("; ")}. Upload every working day to see true daily figures.</p>` : ""}
+      ${days.length && days[0].baseline ? `<p class="gap-note">${esc(days[0].date.slice(5))} is the first upload, so there is nothing to compare it with yet.</p>` : ""}</div>
     <div class="grid-2e">
-      <div class="card"><div class="card-head"><h3>Collected by day and month to date</h3></div>
-        ${lineChart(C.days || [], [{ key: "collected_mtd", label: "Collected (MTD)", color: C_COLLECT }, { key: "collected", label: "Collected (day)", color: C_AR }])}</div>
-      ${tableCard("Where the cash came from — aging bucket",
-        "Which buckets this month's collections cleared. Click for the table.",
+      ${tableCard("How the cash came in — against the due date",
+        "Paid from past due, paid as it fell due, or paid early. Click for the table.",
+        hbars(timing, { value: "amount", top: 6, color: C_COLLECT }) + `<ul class="timing-notes">${timing.map((t) => `<li><b>${esc(t.name)}</b> — ${esc(t.note)}</li>`).join("")}</ul>`,
+        `<table class="data-table"><thead><tr><th class="l">How it was paid</th><th>Collected (MTD)</th><th>Share</th><th class="l">Meaning</th></tr></thead><tbody>${timing.map((t) =>
+          `<tr><td class="l strong">${esc(t.name)}</td><td>${money(t.amount)}</td><td>${t.share == null ? "—" : pct(t.share)}</td><td class="l">${esc(t.note)}</td></tr>`).join("")}</tbody></table>`,
+        { count: timing.length })}
+      ${tableCard("Aging bucket on the previous upload",
+        "The bucket each collected item sat in on the upload before it was paid. After a gap in uploads, “Future” here can include invoices that fell due and were paid on time. Click for the table.",
         hbars(buckets, { value: "amount", top: 10, color: C_COLLECT }),
         `<table class="data-table"><thead><tr><th class="l">Aging bucket</th><th>Collected (MTD)</th><th>Share</th></tr></thead><tbody>${buckets.map((b) =>
           `<tr><td class="l strong">${esc(b.bucket)}</td><td>${money(b.amount)}</td><td>${b.share == null ? "—" : pct(b.share)}</td></tr>`).join("")}</tbody></table>`,
@@ -1180,7 +1210,7 @@ async function panelDisputes() {
     </div>
     <div class="grid-2e">
       <div class="card"><div class="card-head"><h3>Deductions resolved and still open, by day</h3></div>
-        ${lineChart(D.days || [], [{ key: "deductions_resolved_mtd", label: "Resolved (MTD)", color: C_COLLECT }, { key: "deductions", label: "Still open", color: C_PASTDUE }])}</div>
+        ${lineChart(D.days || [], [{ key: "deductions_resolved_mtd", label: "Resolved (MTD)", color: C_COLLECT }, { key: "deductions", label: "Still open", color: C_PASTDUE }], { dated: true })}</div>
       ${tableCard("How old the open deductions are", "Open deductions by aging bucket. Click for the table.",
         hbars(openB, { value: "amount", top: 10, color: C_PASTDUE }),
         `<table class="data-table"><thead><tr><th class="l">Aging bucket</th><th>Still open</th><th>Share</th></tr></thead><tbody>${openB.map((b) =>
