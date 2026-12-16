@@ -67,6 +67,17 @@ Open the app, click **Load demo data** to explore the demo portfolio, or **New p
 docker build -t closeloop . && docker run -p 8000:8000 -v closeloop-data:/data closeloop
 ```
 
+## The CFO view
+
+One tab for the questions a CFO asks, all taken from the same daily global AR report:
+
+- **Every plant, customer by customer** (or region, BU, country, customer group, any mapped dimension). Shows Total AR, past due, open disputes, disputes resolved this month, promises to pay and cash collected this month. Click a plant's bar to list its customers.
+- **Disputes by plant and reason**, and the customers with the most in dispute.
+- **Promises to pay by plant and aging bucket**. Also tracks **promises kept**: how much of what was promised on the month's opening book has been paid since. Plus the cash **collected on a promise** this month.
+- **Customer trends.** The biggest customers' AR, past due, disputes and promises day by day. Includes the biggest movers since the month start.
+
+Every card opens its full table, which you can export to CSV or Excel. Filters and the day picker apply here as everywhere else.
+
 ## How your file is read
 
 One row per open item, in the layout your ERP exports. CloseLoop auto-detects the columns by their names — `Amount in USD`, `Account`, `Name 1`, `Document Type`, `Net Due Date`, `Overdue / Current-Future`, `Aging Bucket`, `Region`, `Plant`, `BU`, `Product Group`, `Country`, `Customer Group`, `Teams Responsible for Action`, `Portfolio Finance Leader` and more — and you can adjust any of them under **Columns & rules**. Put the date in the file name (e.g. `Global_AR_Report_2026-12-11.csv`) or it is read from the file.

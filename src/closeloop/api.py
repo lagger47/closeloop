@@ -837,6 +837,32 @@ def create_app(db_path: str | None = None) -> FastAPI:
             return res
         return cached_json("breakdown", wid, [dimension, day_key(wid, as_of), compare, flt], produce)
 
+    @app.get("/api/workspaces/{wid}/cfo")
+    def cfo(wid: str, group: str = "plant", as_of: str | None = None, filters: str | None = None):
+        """The CFO view: a business dimension (plant by default) broken down customer by customer for
+        AR, past due, disputes and promises to pay, plus customer trends, movers and promises kept."""
+        ws_or_404(wid)
+        flt = parse_filters(filters)
+
+        def produce():
+            ws = ws_or_404(wid)
+            snaps, info = snapshots(wid)
+            if not snaps:
+                raise HTTPException(409, "Upload a daily global AR report first.")
+            mapping = mapping_for(ws, dict(snaps)[sorted(dict(snaps))[-1]], info)
+            amap = analyst_map(wid)
+            try:
+                prep = prepared(wid, snaps, mapping, amap)
+                res = ar.cfo(snaps, mapping, amap, as_of=as_of, group=group, filters=flt, prepared=prep)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except Exception as exc:
+                logger.exception("cfo view failed for %s", wid)
+                raise HTTPException(422, f"Couldn't build the CFO view ({type(exc).__name__}: {exc}).") from exc
+            res["currency"] = ws["settings"].get("currency", "USD")
+            return res
+        return cached_json("cfo", wid, [group, day_key(wid, as_of), flt], produce)
+
     @app.get("/api/workspaces/{wid}/leaders")
     def leaders(wid: str, as_of: str | None = None):
         """The leader view (month trend, region/country/analyst/plant tables, top customers) as JSON —

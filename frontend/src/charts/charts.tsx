@@ -80,7 +80,7 @@ export function LineChart({ points, series, dated = false, height = 240, onPick,
     const useTime = dated && points.length > 1 && points.every((p) => !Number.isNaN(Date.parse(p.date)));
     return {
       grid: { left: 58, right: 18, top: 34, bottom: 26 },
-      legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 14, itemHeight: 4, itemGap: 18, textStyle: { color: t.muted, fontSize: 12 } },
+      legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 14, itemHeight: 4, itemGap: 26, textStyle: { color: t.muted, fontSize: 12 } },
       tooltip: { ...baseTooltip(t), trigger: "axis", axisPointer: { type: "line", lineStyle: { color: t.muted } },
         formatter: (ps: any[]) => {
           if (!ps.length) return "";

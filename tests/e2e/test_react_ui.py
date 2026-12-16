@@ -89,7 +89,7 @@ def test_every_page_renders_without_errors(page, server):
     assert page.locator('[data-testid="exec-summary"] .ins').count() >= 3
     assert page.locator(".ptp-card").count() == 1
     assert "When it should be collected" in page.locator(".ptp-card").inner_text()
-    for key, must in [("month", "Day by day"), ("collections", "How the cash came in"), ("disputes", "Resolved this month"),
+    for key, must in [("cfo", "Promises kept"), ("month", "Day by day"), ("collections", "How the cash came in"), ("disputes", "Resolved this month"),
                       ("analysts", "Leaderboard"), ("breakdown", "Break down by"), ("leaders", "Top 5 customers"),
                       ("customers", "All customers"), ("mapping", "Customer → analyst mapping"),
                       ("setup", "Row classification rules"), ("uploads", "Daily uploads")]:
@@ -149,4 +149,33 @@ def test_day_step_filters_breakdown_and_theme(page, server):
     page.click("#btn-theme")
     assert page.evaluate("document.documentElement.getAttribute('data-theme')") == "dark"
     page.click("#btn-theme")
+    assert page._cl_errors == []
+
+
+CFO_ROWS = "new Set([...document.querySelectorAll('[data-testid=cfo-customers] .ag-row[row-index]')].map(e => e.getAttribute('row-index'))).size"
+
+
+def test_cfo_view_plant_by_customer_switches_group_and_drills(page, server):
+    _open_demo(page, server)
+    _tab(page, "cfo")
+    page.wait_for_selector('[data-testid="cfo-page"]')
+    kpis = " ".join(page.locator(".kpi").all_inner_texts())
+    for k in ("Disputes open", "Promised to pay", "Promises kept", "Collected on a promise"):
+        assert k in kpis
+    assert page.locator("#cfo-group").input_value() == "plant"
+    page.wait_for_function(f"() => {CFO_ROWS} >= 1", timeout=30000)
+    head = page.locator('[data-testid="cfo-customers"] h3').inner_text()
+    # click the second plant's bar → its customers replace the first plant's
+    chart = page.locator(".chart-hbars").first
+    box = chart.bounding_box()
+    page.mouse.click(box["x"] + 230, box["y"] + 18 + 31)
+    page.wait_for_function(f"() => document.querySelector('[data-testid=cfo-customers] h3').innerText !== {head!r}")
+    for t in ("cfo-disputes", "cfo-ptp", "cfo-all-customers"):
+        assert page.locator(f'[data-testid="{t}"] .ag-row').count() >= 1
+    # a customer row opens that customer's figures
+    page.locator('[data-testid="cfo-all-customers"] .ag-row[row-index="0"] [col-id="open"]').first.click()
+    page.wait_for_selector(".drill-panel .drill-table")
+    page.keyboard.press("Escape")
+    page.select_option("#cfo-group", "region")
+    page.wait_for_selector("text=Total AR by region")
     assert page._cl_errors == []

@@ -3,11 +3,11 @@ import { getJSON, sendJSON, qs, ApiError } from "./api";
 import { setCurrency } from "./format";
 
 export type Filter = { column: string; op: string; value: string[] };
-export type Tab = "overview" | "month" | "collections" | "disputes" | "analysts" | "breakdown" | "leaders"
+export type Tab = "overview" | "cfo" | "month" | "collections" | "disputes" | "analysts" | "breakdown" | "leaders"
   | "customers" | "mapping" | "setup" | "uploads";
 
 export const TABS: [Tab, string][] = [
-  ["overview", "Overview"], ["month", "Month trend"], ["collections", "Collections"], ["disputes", "Disputes"],
+  ["overview", "Overview"], ["cfo", "CFO view"], ["month", "Month trend"], ["collections", "Collections"], ["disputes", "Disputes"],
   ["analysts", "Analyst contest"], ["breakdown", "Breakdown"], ["leaders", "Leaders"],
   ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];

@@ -565,12 +565,15 @@ def _collected_detail(prior: pd.DataFrame, cur_open: pd.Series, coll_types: set[
     so collections can be rolled up by analyst, region, … and split by aging bucket."""
     pri_inv = prior if coll_types is None else prior[prior["type"].isin(coll_types)]
     if not len(pri_inv):
-        return pd.DataFrame(columns=["collected", "bucket", "timing", *_DIM_KEYS])
+        return pd.DataFrame(columns=["collected", "bucket", "timing", "on_promise", *_DIM_KEYS])
     firsts = pri_inv.sort_values("open", ascending=False).groupby("key").first()
     g = pri_inv.groupby("key")["open"].sum().to_frame("was")
     g["now"] = cur_open.reindex(g.index).fillna(0.0) if len(cur_open) else 0.0
     g["collected"] = (g["was"] - g["now"]).clip(lower=0.0)
     g["bucket"] = firsts["aging_bucket"].reindex(g.index)
+    # cash that arrived on an item the customer had promised to pay (PTP on the previous upload)
+    g["on_promise"] = ((pri_inv.groupby("key")["ptp"].sum().reindex(g.index).fillna(0.0) > 0)
+                       if "ptp" in pri_inv.columns else False)
     for dim in _DIM_KEYS:
         g[dim] = firsts[dim].reindex(g.index) if dim in firsts.columns else _BLANK
     g = g[g["collected"] > 0.004]
@@ -885,7 +888,7 @@ def reconciliation(today: pd.DataFrame, mapping: dict) -> dict:
 
 
 # ---------------------------------------------------------------- the report
-_EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", "timing", *_DIM_KEYS])
+_EMPTY_DETAIL = pd.DataFrame(columns=["collected", "bucket", "timing", "on_promise", *_DIM_KEYS])
 _EMPTY_RES = pd.DataFrame(columns=["resolved", "deduction_reason", *_DIM_KEYS])
 
 
@@ -1825,6 +1828,201 @@ def _disputes_pack(overall: dict, today: pd.DataFrame, opening: pd.DataFrame, re
         "dims": [{"key": k, "label": DIM_LABEL.get(k, k), "rows": ranked(v)} for k, v in by_dim.items()
                  if v and k != "dispute_analyst"],
         "customers": ranked(customers, 15),
+    }
+
+
+# ---------------------------------------------------------------- CFO view
+# One business dimension (plant by default) broken down customer by customer, for every figure a CFO
+# asks about: AR, past due, disputes (deductions) and promises to pay — with the month's flows, how the
+# biggest customers trend over the last 30 days, and whether promises actually turned into cash.
+CFO_MEASURES = [
+    {"key": "open", "label": "Total AR"}, {"key": "past_due", "label": "Past due"},
+    {"key": "deductions", "label": "Disputes open"}, {"key": "deductions_resolved_mtd", "label": "Disputes resolved (MTD)"},
+    {"key": "ptp", "label": "Promised to pay"}, {"key": "collected_mtd", "label": "Collected (MTD)"},
+]
+_CFO_KEYS = ["open", "past_due", "deductions", "deductions_items", "ptp", "ptp_current", "ptp_past_due", "ptp_items",
+             "collected_mtd", "collected_pastdue_mtd", "deductions_resolved_mtd", "collected_on_promise_mtd", "items"]
+
+
+def _stock_frame(today: pd.DataFrame) -> pd.DataFrame:
+    """Per open item: the stock measures the CFO view sums (AR, past due, disputes, promises)."""
+    f = today
+    ded = f["type"] == "deduction"
+    ptp = f["ptp"] if "ptp" in f.columns else pd.Series(0.0, index=f.index)
+    cur = map_unique(f["aging_bucket"].astype(str), lambda u: u.map(_is_current_bucket)).astype(bool) \
+        if "aging_bucket" in f.columns else pd.Series(True, index=f.index)
+    return pd.DataFrame({
+        "open": f["open"], "past_due": f["past"], "deductions": f["open"].abs().where(ded, 0.0),
+        "deductions_items": ded.astype(int), "ptp": ptp, "ptp_current": ptp.where(cur, 0.0),
+        "ptp_past_due": ptp.where(~cur, 0.0), "ptp_items": (ptp > 0).astype(int), "items": 1,
+    }, index=f.index)
+
+
+def _sum_by(frame: pd.DataFrame, cols: list[str], by: list[str]) -> pd.DataFrame:
+    if not len(frame):
+        return pd.DataFrame(columns=cols)
+    keys = [frame[b].astype(str) for b in by]
+    return frame[cols].groupby(keys).sum()
+
+
+def cfo(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
+        as_of: str | None = None, group: str = "plant", filters: list[dict] | None = None,
+        prepared: tuple | None = None, per_group: int = 40, trend_top: int = 12) -> dict:
+    dates, parsed, coll_types, detail_by_day, resolved_by_day, _b, notes = prepared or _prepare(snapshots, mapping, analyst_map)
+    as_of = as_of or dates[-1]
+    if as_of not in dates:
+        raise ValueError(f"No snapshot for {as_of}.")
+    today_all = parsed[as_of]
+    present = _present_dims(today_all)
+    keys = {d["key"] for d in present}
+    if group not in keys or group == "customer":
+        group = next((k for k in ("plant", "region", "bu", "country", "credit_analyst") if k in keys), "credit_analyst")
+    mdates = _month_dates(dates, as_of)
+    open_day = _opening_day(dates, mdates)
+    window = recent_days(dates, as_of)
+
+    today = _apply_filters(today_all, filters)
+    stock = _stock_frame(today)
+    stock[group], stock["customer"] = today[group].astype(str), today["customer"].astype(str)
+
+    # month-to-date flows, attributed to the group / customer the item sat in when it cleared
+    det = pd.concat([_apply_filters(detail_by_day[d], filters) for d in mdates], ignore_index=True) if mdates else _EMPTY_DETAIL
+    res = pd.concat([_apply_filters(resolved_by_day[d], filters) for d in mdates], ignore_index=True) if mdates else _EMPTY_RES
+    if len(det):
+        det = det.assign(
+            collected_mtd=det["collected"].astype(float),
+            collected_pastdue_mtd=det["collected"].astype(float).where(
+                ~map_unique(det["bucket"].astype(str), lambda u: u.map(_is_current_bucket)).astype(bool), 0.0),
+            collected_on_promise_mtd=det["collected"].astype(float).where(det["on_promise"].fillna(False).astype(bool), 0.0))
+    if len(res):
+        res = res.assign(deductions_resolved_mtd=res["resolved"].astype(float))
+
+    flow_det = ["collected_mtd", "collected_pastdue_mtd", "collected_on_promise_mtd"]
+    by2 = [group, "customer"]
+    stock_cols = ["open", "past_due", "deductions", "deductions_items", "ptp", "ptp_current", "ptp_past_due", "ptp_items", "items"]
+    parts = [_sum_by(stock, stock_cols, by2)]
+    if len(det):
+        parts.append(_sum_by(det, flow_det, by2))
+    if len(res):
+        parts.append(_sum_by(res, ["deductions_resolved_mtd"], by2))
+    gc = pd.concat(parts, axis=1).fillna(0.0) if parts else pd.DataFrame()
+    for k in _CFO_KEYS:
+        if k not in gc.columns:
+            gc[k] = 0.0
+
+    # promises on the month's opening book: how much of what was promised has been paid since
+    open_f = _apply_filters(parsed[open_day], filters)
+    promised = open_f[open_f["ptp"] > 0] if "ptp" in open_f.columns else open_f.iloc[0:0]
+    kept_by = pd.DataFrame(columns=["promised_open", "kept"])
+    if len(promised) and open_day != as_of:
+        was = promised.groupby("key")["ptp"].sum()
+        now = _keyed_open(today_all, None).reindex(was.index).fillna(0.0).clip(lower=0.0)
+        first = promised.groupby("key").first()
+        pk = pd.DataFrame({"promised_open": was, "kept": (was - now).clip(lower=0.0).clip(upper=was),
+                           group: first[group].astype(str), "customer": first["customer"].astype(str)})
+        kept_by = pk.groupby(by2)[["promised_open", "kept"]].sum()
+
+    def row(name: str, v: dict, kept: tuple[float, float] | None = None) -> dict:
+        r = {"name": name, **{k: float(v.get(k, 0.0)) for k in _CFO_KEYS}}
+        for k in ("items", "deductions_items", "ptp_items"):
+            r[k] = int(r[k])
+        r["pastdue_pct"] = r["past_due"] / r["open"] if r["open"] > 0 else None
+        r["deductions_resolved_pct_mtd"] = (r["deductions_resolved_mtd"] / (r["deductions_resolved_mtd"] + r["deductions"])
+                                            if (r["deductions_resolved_mtd"] + r["deductions"]) > 0 else None)
+        if kept is not None:
+            r["promised_open"], r["promised_kept"] = kept
+            r["promise_kept_pct"] = kept[1] / kept[0] if kept[0] > 0 else None
+        return r
+
+    groups = []
+    g_tot = gc.groupby(level=0).sum() if len(gc) else gc
+    kept_g = kept_by.groupby(level=0).sum() if len(kept_by) else kept_by
+    reasons = _sum_by(today[today["type"] == "deduction"].assign(a=lambda x: x["open"].abs()), ["a"], [group, "deduction_reason"]) \
+        if "deduction_reason" in today.columns else pd.DataFrame()
+    res_reason = _sum_by(res, ["deductions_resolved_mtd"], [group, "deduction_reason"]) \
+        if len(res) and "deduction_reason" in res.columns else pd.DataFrame()
+    ptp_f = today[today["ptp"] > 0] if "ptp" in today.columns else today.iloc[0:0]
+    ptp_b = _sum_by(ptp_f, ["ptp"], [group, "aging_bucket"]) if len(ptp_f) else pd.DataFrame()
+    for gname, v in g_tot.iterrows():
+        kg = (float(kept_g.loc[gname, "promised_open"]), float(kept_g.loc[gname, "kept"])) if len(kept_g) and gname in kept_g.index else (0.0, 0.0)
+        r = row(str(gname), v.to_dict(), kg)
+        sub = gc.loc[gname]
+        pick: set = set()
+        for k in ("open", "past_due", "deductions", "ptp", "deductions_resolved_mtd", "collected_mtd"):
+            top = sub[sub[k] > 0.004].nlargest(per_group, k).index
+            pick.update(top)
+        cust = []
+        for cname in pick:
+            kc = (float(kept_by.loc[(gname, cname), "promised_open"]), float(kept_by.loc[(gname, cname), "kept"])) \
+                if len(kept_by) and (gname, cname) in kept_by.index else (0.0, 0.0)
+            cust.append(row(str(cname), sub.loc[cname].to_dict(), kc))
+        r["customers"] = sorted(cust, key=lambda x: -x["open"])
+        r["customer_count"] = int((sub["items"] > 0).sum())
+        if len(reasons) and gname in reasons.index.get_level_values(0):
+            rr = reasons.loc[gname]["a"]
+            rs = res_reason.loc[gname]["deductions_resolved_mtd"] if len(res_reason) and gname in res_reason.index.get_level_values(0) else pd.Series(dtype=float)
+            names = sorted(set(rr.index) | set(rs.index))
+            r["reasons"] = sorted([{"name": str(n), "deductions": float(rr.get(n, 0.0)), "deductions_resolved_mtd": float(rs.get(n, 0.0))}
+                                   for n in names], key=lambda x: -(x["deductions"] + x["deductions_resolved_mtd"]))
+        else:
+            r["reasons"] = []
+        r["ptp_by_bucket"] = ({str(b): float(a) for b, a in ptp_b.loc[gname]["ptp"].items() if a > 0.004}
+                              if len(ptp_b) and gname in ptp_b.index.get_level_values(0) else {})
+        groups.append(r)
+    groups.sort(key=lambda x: (_is_unassigned_name(x["name"]), -x["open"]))
+
+    # the whole book, customer by customer (across groups), with change since month start
+    c_all = gc.groupby(level=1).sum() if len(gc) else gc
+    kept_c = kept_by.groupby(level=1).sum() if len(kept_by) else kept_by
+    open_stock = _stock_frame(open_f).assign(customer=open_f["customer"].astype(str))
+    c_open = open_stock.groupby("customer")[["open", "past_due", "deductions", "ptp"]].sum()
+    customers = []
+    pick = set()
+    for k in ("open", "past_due", "deductions", "ptp", "deductions_resolved_mtd", "collected_mtd"):
+        if len(c_all):
+            pick.update(c_all[c_all[k] > 0.004].nlargest(60, k).index)
+    for cname in pick:
+        kc = (float(kept_c.loc[cname, "promised_open"]), float(kept_c.loc[cname, "kept"])) if len(kept_c) and cname in kept_c.index else (0.0, 0.0)
+        r = row(str(cname), c_all.loc[cname].to_dict(), kc)
+        for k in ("open", "past_due", "deductions", "ptp"):
+            r[f"{k}_vs_start"] = (r[k] - float(c_open[k].get(cname, 0.0))) if open_day != as_of else None
+        r["groups"] = int((gc.xs(cname, level=1)["items"] > 0).sum()) if cname in gc.index.get_level_values(1) else 0
+        customers.append(r)
+    customers.sort(key=lambda x: -x["open"])
+
+    def movers(key: str, rising: bool) -> list[dict]:
+        rows = [c for c in customers if c.get(f"{key}_vs_start") not in (None, 0)]
+        rows = [c for c in rows if (c[f"{key}_vs_start"] > 0.004 if rising else c[f"{key}_vs_start"] < -0.004)]
+        return sorted(rows, key=lambda c: -abs(c[f"{key}_vs_start"]))[:10]
+
+    # 30-day trend for the biggest customers, plus the book's disputes and promises by day
+    top_names = [c["name"] for c in customers[:trend_top]]
+    series = {n: {"open": [], "past_due": [], "deductions": [], "ptp": []} for n in top_names}
+    book = []
+    for d in window:
+        f = _apply_filters(parsed[d], filters)
+        st = _stock_frame(f).assign(customer=f["customer"].astype(str))
+        tot = st[["open", "past_due", "deductions", "ptp"]].sum()
+        book.append({"date": d, **{k: float(tot[k]) for k in ("open", "past_due", "deductions", "ptp")}})
+        by_c = st[st["customer"].isin(top_names)].groupby("customer")[["open", "past_due", "deductions", "ptp"]].sum()
+        for n in top_names:
+            for k in ("open", "past_due", "deductions", "ptp"):
+                series[n][k].append(float(by_c[k].get(n, 0.0)) if n in by_c.index else 0.0)
+
+    tot = row("Total", gc.sum().to_dict() if len(gc) else {},
+              (float(kept_by["promised_open"].sum()), float(kept_by["kept"].sum())) if len(kept_by) else (0.0, 0.0))
+    return {
+        "as_of": as_of, "month": as_of[:7], "month_start": open_day if open_day != as_of else None,
+        "group": group, "group_label": DIM_LABEL.get(group, group),
+        "groups_available": [d for d in present if d["key"] != "customer"],
+        "measures": CFO_MEASURES, "has_ptp": "ptp" in today_all.columns and bool((today_all["ptp"] > 0).any()),
+        "has_reason": "deduction_reason" in today_all.columns and today_all["deduction_reason"].astype(str).nunique() > 1,
+        "total": tot, "groups": groups, "customers": customers,
+        "customer_count": int(today["customer"].astype(str).nunique()) if len(today) else 0,
+        "movers": {"past_due_up": movers("past_due", True), "past_due_down": movers("past_due", False),
+                   "deductions_up": movers("deductions", True), "ptp_up": movers("ptp", True)},
+        "trend": {"dates": window, "customers": [{"name": n, **series[n]} for n in top_names], "book": book},
+        "notes": notes,
     }
 
 

@@ -10,6 +10,7 @@ import { MonthPage } from "./pages/Month";
 import { CollectionsPage } from "./pages/Collections";
 import { DisputesPage } from "./pages/Disputes";
 import { AnalystsPage } from "./pages/Analysts";
+import { CfoPage } from "./pages/Cfo";
 import { BreakdownPage } from "./pages/Breakdown";
 import { LeadersPage } from "./pages/Leaders";
 import { CustomersPage } from "./pages/Customers";
@@ -46,7 +47,7 @@ async function route() {
 }
 
 const PAGES: Record<string, () => React.ReactElement> = {
-  overview: Overview, month: MonthPage, collections: CollectionsPage, disputes: DisputesPage,
+  overview: Overview, cfo: CfoPage, month: MonthPage, collections: CollectionsPage, disputes: DisputesPage,
   analysts: AnalystsPage, breakdown: BreakdownPage, leaders: LeadersPage, customers: CustomersPage,
   mapping: MappingPage, setup: SetupPage, uploads: UploadsPage,
 };

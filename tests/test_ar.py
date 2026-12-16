@@ -587,3 +587,58 @@ def test_months_of_history_are_not_loaded_for_todays_view():
     assert len(set(calls)) < 25 and len(days) > 90
     lead = ar.leadership(snaps, _mapping(), _analyst_map())
     assert lead["as_of"] == days[-1] and min(calls) >= (date.fromisoformat(days[-1]) - timedelta(days=34)).isoformat()   # window + the upload before it
+
+
+def _cfo_snap(rows):
+    cols = ["Account", "Name 1", "Document Number", "Document Type", "Overdue / Current-Future",
+            "Region", "Plant", "Amount in USD", "Collection Status"]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def test_cfo_view_breaks_each_plant_down_by_customer_and_tracks_promises():
+    """The CFO view: per plant, per customer — AR, past due, disputes and promises — plus whether the
+    promises on the month's opening book were paid, and cash collected on a promise this month."""
+    m = {**_mapping(), "status": "Collection Status"}
+    d0 = _cfo_snap([  # last upload of January = the February opening book
+        ["100", "Acme", "INV1", "DR", "Overdue", "NA", "P1", 1000, "Promise to pay"],
+        ["100", "Acme", "INV2", "DR", "Current", "NA", "P1", 500, ""],
+        ["100", "Acme", "DED1", "DA", "Overdue", "NA", "P1", -200, ""],
+        ["200", "Globex", "INV3", "DR", "Overdue", "EU", "P2", 800, "PTP"],
+        ["200", "Globex", "DED2", "DA", "Overdue", "EU", "P2", -150, ""],
+    ])
+    d1 = _cfo_snap([  # Acme pays its promised invoice; Globex's promise is not kept; Globex DED2 resolved
+        ["100", "Acme", "INV2", "DR", "Current", "NA", "P1", 500, "Set to pay"],
+        ["100", "Acme", "DED1", "DA", "Overdue", "NA", "P1", -200, ""],
+        ["200", "Globex", "INV3", "DR", "Overdue", "EU", "P2", 800, "PTP"],
+        ["200", "Globex", "INV4", "DR", "Overdue", "EU", "P1", 300, ""],
+    ])
+    snaps = [("2026-01-31", d0), ("2026-02-02", d1)]
+    out = ar.cfo(snaps, m, _analyst_map(), group="plant")
+    assert out["group"] == "plant" and out["month_start"] == "2026-01-31"
+    g = {r["name"]: r for r in out["groups"]}
+    assert set(g) == {"P1", "P2"}
+    p1 = g["P1"]
+    assert round(p1["open"]) == 500 - 200 + 300
+    assert round(p1["deductions"]) == 200 and p1["deductions_items"] == 1
+    assert round(p1["ptp"]) == 500 and round(p1["ptp_current"]) == 500
+    assert round(p1["collected_mtd"]) == 1000 and round(p1["collected_on_promise_mtd"]) == 1000
+    assert round(p1["promised_open"]) == 1000 and round(p1["promised_kept"]) == 1000 and p1["promise_kept_pct"] == 1.0
+    cust = {c["name"]: c for c in p1["customers"]}
+    assert set(cust) == {"Acme", "Globex"} and round(cust["Globex"]["past_due"]) == 300
+    assert p1["reasons"] and p1["ptp_by_bucket"]
+    p2 = g["P2"]
+    assert round(p2["deductions_resolved_mtd"]) == 150 and round(p2["deductions"]) == 0
+    assert round(p2["promised_open"]) == 800 and p2["promised_kept"] == 0 and p2["promise_kept_pct"] == 0.0
+    t = out["total"]
+    assert round(t["promised_open"]) == 1800 and round(t["promised_kept"]) == 1000
+    # customers across plants, with the change since the month start
+    c = {r["name"]: r for r in out["customers"]}
+    assert round(c["Globex"]["open"]) == 1100 and round(c["Globex"]["open_vs_start"]) == 1100 - 650
+    assert c["Globex"]["groups"] == 2
+    assert [r["name"] for r in out["movers"]["past_due_up"]] == ["Globex"]
+    assert out["trend"]["dates"] == ["2026-01-31", "2026-02-02"]
+    assert {r["name"] for r in out["trend"]["customers"]} == {"Acme", "Globex"}
+    # filters narrow everything; an unknown group falls back to plant
+    f = ar.cfo(snaps, m, _analyst_map(), group="nope", filters=[{"column": "plant", "op": "in", "value": ["P2"]}])
+    assert f["group"] == "plant" and [r["name"] for r in f["groups"]] == ["P2"]
+    assert round(f["total"]["open"]) == 800

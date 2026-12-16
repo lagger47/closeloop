@@ -549,3 +549,24 @@ def test_relaunch_reuses_the_on_disk_copies_with_identical_numbers(tmp_path):
     with TestClient(create_app(db)) as c2:                         # a fresh process-level app
         again = c2.get(f"/api/workspaces/{wid}/leaders").json()
     assert again["overall"] == first["overall"] and again["month"] == first["month"]
+
+
+def test_cfo_endpoint_groups_customers_promises_and_filters(demo_ws, client):
+    wid = demo_ws["id"]
+    base = f"/api/workspaces/{wid}/cfo"
+    d = client.get(base).json()
+    assert d["group"] == "plant" and d["groups"] and d["customers"] and d["has_ptp"]
+    book = client.get(f"/api/workspaces/{wid}/report").json()["team"]
+    assert abs(d["total"]["open"] - book["open"]) < 0.01 * max(1, abs(book["open"]))
+    assert abs(sum(g["open"] for g in d["groups"]) - d["total"]["open"]) < 0.01
+    for g in d["groups"]:
+        assert abs(sum(c["open"] for c in g["customers"]) - g["open"]) < 0.02 * max(1, abs(g["open"])) or g["customer_count"] > len(g["customers"])
+        assert set(g) >= {"reasons", "ptp_by_bucket", "promise_kept_pct", "collected_on_promise_mtd"}
+    assert len(d["trend"]["customers"]) <= 12 and len(d["trend"]["dates"]) >= 2
+    r = client.get(f"{base}?group=region").json()
+    assert r["group"] == "region"
+    first = d["groups"][0]["name"]
+    flt = json.dumps([{"column": "plant", "op": "in", "value": [first]}])
+    f = client.get(base, params={"filters": flt}).json()
+    assert [g["name"] for g in f["groups"]] == [first]
+    assert client.get(base, params={"filters": "nope"}).status_code == 422
