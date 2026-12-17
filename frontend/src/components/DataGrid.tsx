@@ -4,6 +4,8 @@ import { AllCommunityModule, ModuleRegistry, themeQuartz, colorSchemeDark, color
   type ColDef, type GridApi } from "ag-grid-community";
 import { money, pct, num, signedText } from "../lib/format";
 import { useUI } from "../lib/theme";
+import { exportTable } from "../lib/tableExport";
+import { Download } from "lucide-react";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -41,11 +43,15 @@ type Props = {
   onRowClick?: (row: any) => void; height?: number | "auto"; quickFilter?: string;
   onCellEdit?: (row: any, key: string, value: any) => void; gridRef?: React.MutableRefObject<GridApi | null>;
   className?: string; testId?: string;
+  /* every table can be exported (CSV / Excel); title names the file (default: the card's heading) */
+  exportable?: boolean; title?: string;
 };
 
 /* AG Grid with the app's column vocabulary: sortable, resizable, a pinned name column, money / delta /
    percent formatting, and CSV export via the returned API. Short tables size to their rows. */
-export function DataGrid({ rows, columns, label, rank, onRowClick, height = "auto", quickFilter, onCellEdit, gridRef, className, testId }: Props) {
+export function DataGrid({ rows, columns, label, rank, onRowClick, height = "auto", quickFilter, onCellEdit, gridRef, className, testId,
+  exportable = true, title }: Props) {
+  const box = useRef<HTMLDivElement>(null);
   const theme = useUI((s) => s.theme);
   const apiRef = useRef<GridApi | null>(null);
   const defs = useMemo<ColDef[]>(() => {
@@ -73,8 +79,22 @@ export function DataGrid({ rows, columns, label, rank, onRowClick, height = "aut
   }, [columns, label, rank]);
 
   const auto = height === "auto";
+  const doExport = (kind: "csv" | "xlsx") => {
+    const card = box.current?.closest(".card, .drill-panel");
+    const heading = card?.querySelector("h3, .drill-title")?.textContent?.trim();
+    exportTable({ title: title || heading || label || "table", label: label || null, rows,
+      columns: columns.map((c) => ({ key: c.key, label: c.label, kind: c.kind })) }, apiRef.current, kind);
+  };
   return (
-    <div className={className} data-testid={testId} style={auto ? undefined : { height }}>
+    <div ref={box} className={className}>
+      {exportable && rows.length > 0 && (
+        <div className="grid-tools">
+          <span>Export</span>
+          <button type="button" data-grid-csv onClick={() => doExport("csv")}><Download size={13} /> CSV</button>
+          <button type="button" data-grid-xlsx onClick={() => doExport("xlsx")}><Download size={13} /> Excel</button>
+        </div>
+      )}
+    <div data-testid={testId} style={auto ? undefined : { height }}>
       <AgGridReact
         theme={theme === "dark" ? darkTheme : lightTheme}
         rowData={rows}
@@ -92,6 +112,7 @@ export function DataGrid({ rows, columns, label, rank, onRowClick, height = "aut
         suppressCellFocus={!onCellEdit}
         animateRows={false}
       />
+    </div>
     </div>
   );
 }

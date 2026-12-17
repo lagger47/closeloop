@@ -1,12 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useApp, exportXlsx } from "../lib/store";
 import { getJSON, qs } from "../lib/api";
 import { useFetch, dimDrill } from "../lib/drills";
 import { money, compact, pct, num, signedText, orderBuckets, bucketColor } from "../lib/format";
 import { HBars, DivBars, LineChart, SplitBar, StackedHBars, Empty, type Series, type Part } from "../charts/charts";
 import { useUI } from "../lib/theme";
-import { Card, Kpi, Kpis, Grid2, Loading, ErrorNote, SubH, TableCard, Seg, LinkBtn, SectLabel, TopNPicker, openDrill } from "../components/ui";
+import { Card, Kpi, Kpis, Grid2, Loading, ErrorNote, SubH, TableCard, Seg, LinkBtn, SectLabel, TopNPicker, Btn, openDrill } from "../components/ui";
 import { DataGrid, col, type Col } from "../components/DataGrid";
+
+/* "Country" → "Countries", "Business unit" → "Business units" */
+const plural = (w: string) => (/[^aeiou]y$/i.test(w) ? w.slice(0, -1) + "ies" : /(s|x|ch|sh)$/i.test(w) ? w + "es" : w + "s");
 
 type Measure = "open" | "past_due" | "deductions" | "ptp" | "collected_mtd" | "deductions_resolved_mtd";
 const MEASURES: [Measure, string][] = [["open", "Total AR"], ["past_due", "Past due"], ["deductions", "Disputes open"],
@@ -34,12 +37,14 @@ const VS: Col[] = [col("open_vs_start", "AR vs month start", "delta"), col("past
    due, disputes and promises to pay — with the month's flows, customer trends, movers and promises kept. */
 export function CfoPage() {
   const { ws, asOf, filters, rev, report } = useApp();
-  const [group, setGroup] = useState("plant");
+  // remembered between visits; the dropdown shows your choice at once while the figures load
+  const [group, setGroupState] = useState(() => localStorage.getItem("cl-sum-group") || "plant");
+  const setGroup = (g: string) => { localStorage.setItem("cl-sum-group", g); setGroupState(g); };
   const [measure, setMeasure] = useState<Measure>("open");
   const [trendKey, setTrendKey] = useState<TrendKey>("past_due");
   const [picked, setPicked] = useState<string | null>(null);
   const topN = useUI((s) => s.topN) ?? 10;
-  const { data: D, error } = useFetch(() => getJSON(`/api/workspaces/${ws.id}/cfo${qs({
+  const { data: D, error, loading } = useFetch(() => getJSON(`/api/workspaces/${ws.id}/cfo${qs({
     group, as_of: asOf, filters: filters.length ? filters : null })}`), [ws.id, rev, group]);
 
   const trend = useMemo(() => {
@@ -53,11 +58,16 @@ export function CfoPage() {
     return { points, series: names.map((n) => ({ key: n, label: n })) };
   }, [D, trendKey]);
 
-  if (error) return <ErrorNote msg={error} />;
+  // the server falls back when a breakdown isn't in this report (e.g. no plant column): follow it
+  useEffect(() => { if (D && !loading && D.group !== group) setGroupState(D.group); }, [D, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (error && !D) return <div className="page"><Card><ErrorNote msg={`Couldn't load the summary: ${error}`} />
+    <Btn onClick={() => setGroup("plant")}>Try again</Btn></Card></div>;
   if (!D) return <Loading what="the summary" />;
   const labels = (report && report.period_labels) || {};
   const lbl = (d: string) => labels[d] || d;
   const G: string = D.group_label;
+  const Gs = plural(G).toLowerCase();
   const T = D.total;
   const mLabel = MEASURES.find(([k]) => k === measure)![1];
   const groups: any[] = D.groups.slice().sort((a: any, b: any) => (b[measure] || 0) - (a[measure] || 0));
@@ -115,14 +125,16 @@ export function CfoPage() {
   });
 
   return (
-    <div className="page" data-testid="cfo-page">
+    <div className={`page${loading ? " is-updating" : ""}`} data-testid="cfo-page" aria-busy={loading}>
       <Card>
         <div className="flex flex-wrap items-center gap-3">
           <label className="field inline"><span>Break down by</span>
-            <select id="cfo-group" value={D.group} onChange={(e) => { setGroup(e.target.value); setPicked(null); }}>
+            <select id="cfo-group" value={group} onChange={(e) => { setGroup(e.target.value); setPicked(null); }}>
               {D.groups_available.map((d: any) => <option key={d.key} value={d.key}>{d.label}</option>)}
             </select></label>
           <Seg options={MEASURES} value={measure} onChange={setMeasure} />
+          {loading && <span className="updating-pill" data-testid="cfo-loading" role="status">Updating…</span>}
+          {error && !loading && <span className="text-[13px] text-[var(--bad)]">Couldn't update: {error}</span>}
           <LinkBtn className="ml-auto" onClick={exportXlsx}>Export ›</LinkBtn>
         </div>
         <p className="mt-2 text-[13px] text-[var(--muted)]">Every {G.toLowerCase()} customer by customer, as of <b>{lbl(D.as_of)}</b>.
@@ -150,7 +162,7 @@ export function CfoPage() {
             testId="cfo-top-pastdue-grid" height={Math.min(topN, topPastRows.length) > 12 ? 480 : "auto"} /></div>
         </> : <Empty>No customer has anything past due.</Empty>}
       </Card>
-      <Card title={`Top ${topN} ${G.toLowerCase()}s by open disputes, by reason`} testId="cfo-top-disputes"
+      <Card title={`Top ${topN} ${Gs} by open disputes, by reason`} testId="cfo-top-disputes"
         sub={`Each bar is split by dispute reason with its value; the table gives every reason's amount for each ${G.toLowerCase()}.`}
         actions={<TopNPicker />}>
         {topDispRows.length ? <>

@@ -79,6 +79,10 @@ One tab for the questions a CFO asks, all taken from the same daily global AR re
 
 Every card opens its full table, which you can export to CSV or Excel.
 
+**Every table can be exported:** each table has its own *Export CSV / Excel* buttons, and the figures behind any chart click can be exported too.
+
+**The Excel report** also has *Customers by past due* (every customer, split by aging bucket) and *Plant disputes by reason* (every plant, each reason's amount) sheets. Type how many to show in the yellow *Show top* cell, then Data › Reapply. The chart shows the same rows.
+
 **Saving exports:** by default every export (the full report, or any table's CSV / Excel) asks where to save it. Under **Export › Where to save…** you can instead pick a folder that every export goes straight into. Filters and the day picker apply here as everywhere else.
 
 ## How your file is read

@@ -218,6 +218,16 @@ def test_table_exports_save_to_the_chosen_folder_and_top_n_picker(page, server, 
             break
         time.sleep(0.1)
     assert list(tmp_path.glob("*leadership*.xlsx"))
+    # every on-page table has its own Export buttons: the Summary's top past-due table → CSV
+    _tab(page, "cfo")
+    page.wait_for_selector('[data-testid="cfo-top-pastdue"] [data-grid-csv]')
+    page.locator('[data-testid="cfo-top-pastdue"] [data-grid-csv]').click()
+    for _ in range(100):
+        if list(tmp_path.glob("Top * customers by past due*.csv")):
+            break
+        time.sleep(0.1)
+    got = list(tmp_path.glob("Top * customers by past due*.csv"))
+    assert got and got[0].read_text(encoding="utf-8-sig").splitlines()[0].startswith("Customer,Past due")
     requests.put(server + "/api/export-settings", json={"mode": "ask"}, timeout=10)
 
     # Show top N: the summary's top-past-due table follows the picker
@@ -234,4 +244,24 @@ def test_table_exports_save_to_the_chosen_folder_and_top_n_picker(page, server, 
     page.wait_for_function(f"() => {grid_rows} === 7", timeout=15000)
     assert page.locator('[data-testid="cfo-top-disputes"] .chart-stacked').count() == 1
     page.select_option("#top-n", "10")
+    assert page._cl_errors == []
+
+
+def test_summary_breakdown_switch_shows_choice_at_once_and_refreshes(page, server):
+    _open_demo(page, server)
+    _tab(page, "cfo")
+    page.wait_for_selector('[data-testid="cfo-page"][aria-busy="false"]')
+    for g, word in (("region", "regions"), ("country", "countries"), ("plant", "plants")):
+        page.select_option("#cfo-group", g)
+        assert page.locator("#cfo-group").input_value() == g        # no snapping back while it loads
+        page.wait_for_selector(f"text=Top 10 {word} by open disputes, by reason", timeout=30000)
+        page.wait_for_selector('[data-testid="cfo-page"][aria-busy="false"]')
+    # the choice is remembered when you come back to the tab
+    page.select_option("#cfo-group", "region")
+    page.wait_for_selector("text=Top 10 regions by open disputes, by reason")
+    _tab(page, "overview")
+    _tab(page, "cfo")
+    page.wait_for_selector("text=Top 10 regions by open disputes, by reason")
+    assert page.locator("#cfo-group").input_value() == "region"
+    page.select_option("#cfo-group", "plant")
     assert page._cl_errors == []

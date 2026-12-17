@@ -998,11 +998,29 @@ def create_app(db_path: str | None = None) -> FastAPI:
         store.set_meta("last_export_dir", str(target.parent))
         return {"saved": True, "path": str(target), "folder": str(target.parent), "filename": target.name}
 
+    def excel_report(wid: str, as_of: str | None) -> tuple[dict, dict, bytes]:
+        """The Excel report: the leadership pack plus the top-N sheets (customers by past due, plants'
+        disputes by reason)."""
+        ws, rep = leadership(wid, as_of)
+
+        def summary():
+            snaps, info = snapshots(wid)
+            mapping = mapping_for(ws, dict(snaps)[sorted(dict(snaps))[-1]], info)
+            amap = analyst_map(wid)
+            return ar.cfo(snaps, mapping, amap, as_of=rep["as_of"], group="plant",
+                          prepared=prepared(wid, snaps, mapping, amap), all_customers=True)
+        try:
+            sx = cached_obj("summary_xl", wid, [day_key(wid, as_of)], summary)
+        except Exception:  # never lose the whole export over the extra sheets
+            logger.exception("summary sheets failed for %s", wid)
+            sx = None
+        company = ws["settings"].get("company_name") or ws["name"]
+        data = ar.to_excel({**rep, "summary_xl": sx} if sx else rep, company, ws["settings"].get("currency", "USD"))
+        return ws, rep, data
+
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):
-        ws, rep = leadership(wid, as_of)
-        company = ws["settings"].get("company_name") or ws["name"]
-        data = ar.to_excel(rep, company, ws["settings"].get("currency", "USD"))
+        ws, rep, data = excel_report(wid, as_of)
         name = re.sub(r"[^A-Za-z0-9]+", "_", ws["name"]).strip("_") or "ar"
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}_AR_leadership_{rep["as_of"]}.xlsx"'})
@@ -1013,9 +1031,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
         This is how the desktop window (and any browser that blocks attachment downloads) gets the
         file: the local server saves it directly, and the UI shows exactly where it landed."""
-        ws, rep = leadership(wid, as_of)
-        company = ws["settings"].get("company_name") or ws["name"]
-        data = ar.to_excel(rep, company, ws["settings"].get("currency", "USD"))
+        ws, rep, data = excel_report(wid, as_of)
         name = re.sub(r"[^A-Za-z0-9]+", "_", ws["name"]).strip("_") or "ar"
         filename = f'{name}_AR_leadership_{rep["as_of"]}.xlsx'
         target = unique_path(export_dir(), filename)

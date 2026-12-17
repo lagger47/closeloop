@@ -612,3 +612,28 @@ def test_summary_customers_carry_past_due_by_bucket(demo_ws, client):
         assert abs(sum(c["past_due_by_bucket"].values()) - c["past_due"]) < 0.01 * max(1, c["past_due"])
     lead = client.get(f"/api/workspaces/{demo_ws['id']}/leaders").json()
     assert len(lead["customers_ranked"]) >= len(lead["top_customers"])
+
+
+def test_excel_report_has_top_n_sheets_for_customers_and_plant_disputes(demo_ws, client):
+    from openpyxl import load_workbook
+
+    r = client.get(f"/api/workspaces/{demo_ws['id']}/export.xlsx")
+    assert r.status_code == 200
+    wb = load_workbook(io.BytesIO(r.content))
+    for name in ("Customers by past due", "Plant disputes by reason", "Plant x reason list"):
+        assert name in wb.sheetnames
+    cs = wb["Customers by past due"]
+    assert cs["B3"].value == "Show top →" and cs["C3"].value == 10
+    head = [c.value for c in cs[5]]
+    assert head[:5] == ["#", "Customer", "Customer no", "Credit analyst", "Past due (USD)"] and head[-1] == "In top N"
+    past = [cs.cell(r, 5).value for r in range(6, cs.max_row + 1)]
+    assert past == sorted(past, reverse=True) and len(past) > 10
+    assert cs.cell(6, len(head)).value == '=IF(A6<=$C$3,"Yes","No")'
+    assert cs.row_dimensions[16].hidden and not cs.row_dimensions[15].hidden   # rank 11 starts hidden
+    ps = wb["Plant disputes by reason"]
+    ph = [c.value for c in ps[5]]
+    assert ph[1] == "Plant" and "Damaged goods" in ph and ph[-1] == "In top N"
+    n_reasons = len(ph) - 7          # #, plant, disputes open … open disputes, resolved, % resolved, in top N
+    total_by_reason = sum(ps.cell(r, c).value or 0 for r in range(6, ps.max_row + 1) for c in range(4, 4 + n_reasons))
+    total_open = sum(ps.cell(r, 3).value or 0 for r in range(6, ps.max_row + 1))
+    assert abs(total_by_reason - total_open) < 1

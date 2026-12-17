@@ -6,7 +6,7 @@ import type { GridApi } from "ag-grid-community";
 import { DataGrid, type Col } from "./DataGrid";
 import { SplitBar } from "../charts/charts";
 import { useApp } from "../lib/store";
-import { saveBlob, fetchBlob, fileSafe } from "../lib/save";
+import { exportTable, type ExportDesc } from "../lib/tableExport";
 import { num, signedText } from "../lib/format";
 import { useUI } from "../lib/theme";
 
@@ -125,27 +125,14 @@ function Modal({ label, wide, children }: { label: string; wide?: boolean; child
   );
 }
 
-/* Save the table in the modal exactly as shown (search, sort and filters applied), as CSV or Excel. */
-async function saveTable(table: TableDesc, grid: GridApi | null, kind: "csv" | "xlsx") {
-  const toast = useApp.getState().toast;
-  const name = fileSafe(table.plain || (typeof table.title === "string" ? table.title : "table"));
-  try {
-    if (kind === "csv") {
-      const csv = grid ? grid.getDataAsCsv() || "" : "";
-      await saveBlob(`${name}.csv`, new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), toast);
-      return;
-    }
-    const rows: any[] = [];
-    if (grid) grid.forEachNodeAfterFilterAndSort((n) => { if (n.data) rows.push(n.data); });
-    else rows.push(...table.rows);
-    const sub = typeof table.sub === "string" ? table.sub : "";
-    const { blob } = await fetchBlob("/api/table.xlsx", { title: name, subtitle: sub, label: table.label || null,
-      columns: table.columns.map((c) => ({ key: c.key, label: c.label, kind: c.kind || "money" })), rows });
-    await saveBlob(`${name}.xlsx`, blob, toast);
-  } catch (err) {
-    toast(`Couldn't export the table: ${(err as Error).message}`, "bad", 8000);
-  }
-}
+const modalDesc = (t: TableDesc): ExportDesc => ({ title: t.plain || (typeof t.title === "string" ? t.title : "table"),
+  sub: typeof t.sub === "string" ? t.sub : "", label: t.label || null, rows: t.rows,
+  columns: t.columns.map((c) => ({ key: c.key, label: c.label, kind: c.kind })) });
+
+/* the figures in a drill panel, as a two-column table */
+const drillDesc = (d: DrillDesc): ExportDesc => ({ title: d.title, sub: d.sub || "", label: null,
+  columns: [{ key: "k", label: "Figure", kind: "text" }, { key: "v", label: "Value", kind: "text" }],
+  rows: d.table.map(([k, v]) => ({ k, v })) });
 
 export function Overlays() {
   const { drill, table, onFocus } = useOverlay();
@@ -166,6 +153,8 @@ export function Overlays() {
         {drill.note && <p className="drill-note">{drill.note}</p>}
         <div className="drill-actions">
           {drill.focus && onFocus && <Btn variant="primary" onClick={() => { const f = drill.focus!; closeOverlay(); onFocus(f); }}>Focus the dashboard on “{drill.focus.value}”</Btn>}
+          <Btn size="sm" data-drill-csv onClick={() => exportTable(drillDesc(drill), null, "csv")}><Download size={14} /> CSV</Btn>
+          <Btn size="sm" onClick={() => exportTable(drillDesc(drill), null, "xlsx")}><Download size={14} /> Excel</Btn>
           <Btn onClick={closeOverlay}>Close</Btn>
         </div>
       </Modal>
@@ -179,10 +168,10 @@ export function Overlays() {
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <label className="search-box"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${num(table.rows.length)} rows`} /></label>
           <span className="flex-1" />
-          <Btn size="sm" data-table-csv onClick={() => saveTable(table, api.current, "csv")}><Download size={14} /> CSV</Btn>
-          <Btn size="sm" data-table-xlsx onClick={() => saveTable(table, api.current, "xlsx")}><Download size={14} /> Excel</Btn>
+          <Btn size="sm" data-table-csv onClick={() => exportTable(modalDesc(table), api.current, "csv")}><Download size={14} /> CSV</Btn>
+          <Btn size="sm" data-table-xlsx onClick={() => exportTable(modalDesc(table), api.current, "xlsx")}><Download size={14} /> Excel</Btn>
         </div>
-        <DataGrid rows={table.rows} columns={table.columns} label={table.label} rank={table.rank} quickFilter={q}
+        <DataGrid rows={table.rows} columns={table.columns} label={table.label} rank={table.rank} quickFilter={q} exportable={false}
           height={Math.min(560, 46 + table.rows.length * 36 + 30)} gridRef={api} testId="modal-grid" />
         <div className="drill-actions"><Btn onClick={closeOverlay}>Close</Btn></div>
       </Modal>

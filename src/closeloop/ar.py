@@ -1868,7 +1868,7 @@ def _sum_by(frame: pd.DataFrame, cols: list[str], by: list[str]) -> pd.DataFrame
 
 def cfo(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
         as_of: str | None = None, group: str = "plant", filters: list[dict] | None = None,
-        prepared: tuple | None = None, per_group: int = 40, trend_top: int = 12) -> dict:
+        prepared: tuple | None = None, per_group: int = 40, trend_top: int = 12, all_customers: bool = False) -> dict:
     dates, parsed, coll_types, detail_by_day, resolved_by_day, _b, notes = prepared or _prepare(snapshots, mapping, analyst_map)
     as_of = as_of or dates[-1]
     if as_of not in dates:
@@ -2016,6 +2016,8 @@ def cfo(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
             for k in ("open", "past_due", "deductions", "ptp"):
                 series[n][k].append(float(by_c[k].get(n, 0.0)) if n in by_c.index else 0.0)
 
+    full_list = _customers_by_past_due(today) if all_customers else None
+
     tot = row("Total", gc.sum().to_dict() if len(gc) else {},
               (float(kept_by["promised_open"].sum()), float(kept_by["kept"].sum())) if len(kept_by) else (0.0, 0.0))
     return {
@@ -2030,7 +2032,34 @@ def cfo(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
                    "deductions_up": movers("deductions", True), "ptp_up": movers("ptp", True)},
         "trend": {"dates": window, "customers": [{"name": n, **series[n]} for n in top_names], "book": book},
         "notes": notes,
+        **({"customers_by_past_due": full_list} if full_list is not None else {}),
     }
+
+
+def _customers_by_past_due(today: pd.DataFrame) -> list[dict]:
+    """Every customer with anything past due, largest first, split by aging bucket (for the Excel sheet
+    where readers choose how many to show)."""
+    if not len(today):
+        return []
+    f = today.assign(_c=today["customer"].astype(str))
+    agg = f.groupby("_c").agg(open=("open", "sum"), past_due=("past", "sum"))
+    ded = f["open"].abs().where(f["type"] == "deduction", 0.0).groupby(f["_c"]).sum()
+    ptp = f["ptp"].groupby(f["_c"]).sum() if "ptp" in f.columns else pd.Series(dtype=float)
+    first = f.groupby("_c").first()
+    late = f[f["past"].abs() > 0.004]
+    buckets = (late.pivot_table(index="_c", columns=late["aging_bucket"].astype(str), values="past", aggfunc="sum", fill_value=0.0)
+               if len(late) and "aging_bucket" in late.columns else pd.DataFrame())
+    order = [b for b in order_buckets(list(buckets.columns)) if not _is_current_bucket(b)] if len(buckets.columns) else []
+    out = []
+    for name, r in agg[agg["past_due"] > 0.004].sort_values("past_due", ascending=False).iterrows():
+        row = {"name": name, "customer_no": str(first.at[name, "customer_no"]) if "customer_no" in first.columns else "",
+               "credit_analyst": str(first.at[name, "credit_analyst"]) if "credit_analyst" in first.columns else "",
+               "past_due": float(r["past_due"]), "open": float(r["open"]),
+               "pastdue_pct": float(r["past_due"] / r["open"]) if r["open"] > 0 else None,
+               "deductions": float(ded.get(name, 0.0)), "ptp": float(ptp.get(name, 0.0)),
+               "buckets": {b: float(buckets.at[name, b]) for b in order if name in buckets.index}}
+        out.append(row)
+    return out
 
 
 def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: dict | None = None,
@@ -2851,10 +2880,137 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
         pw.freeze_panes = pw.cell(5, 1)
         ar_bar(pw, 4, last, _COLS_PTP, title="Promised to pay (ranked)")
 
+    if report.get("summary_xl"):
+        _excel_topn_sheets(wb, report["summary_xl"], company, cur, as_of, head_fill, head_font, title_font, sub_font)
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
+
+def _excel_topn_sheets(wb, sx: dict, company: str, cur: str, as_of: str, head_fill, head_font, title_font, sub_font) -> None:
+    """Two sheets where the reader picks how many rows to show: every customer ranked by past due (split
+    by aging bucket) and every plant's open disputes by reason. Type a number in the yellow 'Show top'
+    cell and reapply the filter; the chart only draws the rows on show, so it follows the choice."""
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    money, pct = "#,##0", "0.0%"
+    pick_fill = PatternFill("solid", fgColor="FFF2CC")
+
+    def sheet(name: str, title: str, sub: str, cols: list[tuple[str, str, str]], rows: list[dict],
+              chart_cols: list[int], chart_title: str, default_n: int, label_col: int) -> None:
+        if not rows:
+            return
+        ws = wb.create_sheet(name[:31])
+        ws.cell(1, 1, title).font = title_font
+        ws.cell(2, 1, sub).font = sub_font
+        lab = ws.cell(3, 2, "Show top →")
+        lab.font, lab.alignment = Font(bold=True), Alignment(horizontal="right")
+        n = ws.cell(3, 3, min(default_n, len(rows)))
+        n.fill, n.font, n.alignment = pick_fill, Font(bold=True, size=12), Alignment(horizontal="center")
+        dv = DataValidation(type="whole", operator="between", formula1="1", formula2=str(max(1, len(rows))),
+                            showErrorMessage=True, error=f"Enter a number from 1 to {len(rows)}.")
+        ws.add_data_validation(dv)
+        dv.add("C3")
+        ws.cell(3, 4, "← type how many to show (5, 10, 15…), then Data › Reapply (Ctrl+Alt+L). "
+                      "The chart shows the same rows. Or use the filter arrow on any column.").font = sub_font
+        head = 5
+        all_cols = [("rank", "#", "int"), *cols, ("_top", "In top N", "text")]
+        for i, (_k, lbl, _kind) in enumerate(all_cols, 1):
+            c = ws.cell(head, i, lbl)
+            c.fill, c.font, c.alignment = head_fill, head_font, Alignment(horizontal="center", wrap_text=True)
+            ws.column_dimensions[get_column_letter(i)].width = 6 if i == 1 else (30 if _kind == "text" else 15)
+        last = head + len(rows)
+        flag_col = len(all_cols)
+        for ri, r in enumerate(rows, head + 1):
+            rank = ri - head
+            for ci, (k, _lbl, kind) in enumerate(all_cols, 1):
+                if k == "rank":
+                    v = rank
+                elif k == "_top":
+                    v = f'=IF(A{ri}<=$C$3,"Yes","No")'
+                else:
+                    v = r.get(k)
+                cell = ws.cell(ri, ci, v)
+                if kind == "money":
+                    cell.number_format = money
+                elif kind == "pct":
+                    cell.number_format = pct
+            if rank > ws["C3"].value:
+                ws.row_dimensions[ri].hidden = True         # matches the filter below, as saved
+        ws.auto_filter.ref = f"A{head}:{get_column_letter(flag_col)}{last}"
+        ws.auto_filter.add_filter_column(flag_col - 1, ["Yes"])
+        ws.freeze_panes = ws.cell(head + 1, 3)
+
+        ch = BarChart()
+        ch.type, ch.grouping, ch.overlap = "bar", "stacked", 100
+        ch.title, ch.style = chart_title, 10
+        ch.y_axis.numFmt = money
+        ch.x_axis.scaling.orientation = "maxMin"           # largest at the top
+        ch.height, ch.width = 12, 24
+        ch.gapWidth = 40
+        for c in chart_cols:
+            ch.add_data(Reference(ws, min_col=c, min_row=head, max_row=last), titles_from_data=True)
+        ch.set_categories(Reference(ws, min_col=label_col, min_row=head + 1, max_row=last))
+        ch.visible_cells_only = True                       # draw only the rows on show (the top N)
+        ws.add_chart(ch, f"{get_column_letter(flag_col + 2)}5")
+
+    # 1 · every customer by past due, split by aging bucket
+    custs = sx.get("customers_by_past_due") or []
+    buckets: list[str] = []
+    for c in custs:
+        for b in c.get("buckets", {}):
+            if b not in buckets:
+                buckets.append(b)
+    buckets = [b for b in order_buckets(buckets)]
+    crow = [{**c, **{f"b:{b}": c.get("buckets", {}).get(b, 0.0) for b in buckets}} for c in custs]
+    ccols = [("name", "Customer", "text"), ("customer_no", "Customer no", "text"), ("credit_analyst", "Credit analyst", "text"),
+             ("past_due", f"Past due ({cur})", "money"), *[(f"b:{b}", b, "money") for b in buckets],
+             ("open", f"Total AR ({cur})", "money"), ("pastdue_pct", "Past due % of AR", "pct"),
+             ("deductions", "Disputes open", "money"), ("ptp", "Promised to pay", "money")]
+    sheet("Customers by past due", f"{company} — every customer by past due",
+          f"As of {as_of} · {len(custs)} customers with anything past due, largest first, split by how overdue.",
+          ccols, crow, chart_cols=list(range(6, 6 + len(buckets))), chart_title="Past due by customer and aging bucket",
+          default_n=10, label_col=2)
+
+    # 2 · every plant (or the chosen breakdown) — open disputes by reason, with amounts
+    groups = [g for g in (sx.get("groups") or []) if g.get("deductions", 0) > 0.004 or g.get("deductions_resolved_mtd", 0) > 0.004]
+    groups.sort(key=lambda g: -g.get("deductions", 0))
+    tot: dict[str, float] = {}
+    for g in groups:
+        for r in g.get("reasons", []):
+            tot[r["name"]] = tot.get(r["name"], 0.0) + r.get("deductions", 0.0)
+    reasons = [k for k, v in sorted(tot.items(), key=lambda kv: -kv[1]) if v > 0.004]
+    grows = [{**g, **{f"r:{x}": next((r["deductions"] for r in g.get("reasons", []) if r["name"] == x), 0.0) for x in reasons}}
+             for g in groups]
+    glabel = sx.get("group_label", "Plant")
+    gcols = [("name", glabel, "text"), ("deductions", f"Disputes open ({cur})", "money"), *[(f"r:{x}", x, "money") for x in reasons],
+             ("deductions_items", "Open disputes", "int"), ("deductions_resolved_mtd", "Resolved this month", "money"),
+             ("deductions_resolved_pct_mtd", "% resolved (MTD)", "pct")]
+    sheet(f"{glabel} disputes by reason", f"{company} — every {glabel.lower()}: open disputes by reason",
+          f"As of {as_of} · {len(groups)} {glabel.lower()}(s) · each reason's open amount, plus what was resolved this month.",
+          gcols, grows, chart_cols=list(range(4, 4 + len(reasons))), chart_title=f"Open disputes by {glabel.lower()} and reason",
+          default_n=len(grows), label_col=2)
+    # the same, one row per plant and reason (easy to pivot)
+    long_rows = [{"g": g["name"], "reason": r["name"], "open": r.get("deductions", 0.0), "res": r.get("deductions_resolved_mtd", 0.0)}
+                 for g in groups for r in g.get("reasons", [])]
+    if long_rows:
+        lw = wb.create_sheet(f"{glabel} x reason list"[:31])
+        lw.cell(1, 1, f"{glabel} × dispute reason — one row each").font = title_font
+        for i, h in enumerate([glabel, "Dispute reason", f"Open ({cur})", f"Resolved this month ({cur})"], 1):
+            c = lw.cell(3, i, h)
+            c.fill, c.font = head_fill, head_font
+            lw.column_dimensions[get_column_letter(i)].width = 28 if i < 3 else 20
+        for ri, r in enumerate(sorted(long_rows, key=lambda x: (-x["open"], x["g"])), 4):
+            lw.cell(ri, 1, r["g"])
+            lw.cell(ri, 2, r["reason"])
+            lw.cell(ri, 3, r["open"]).number_format = money
+            lw.cell(ri, 4, r["res"]).number_format = money
+        lw.auto_filter.ref = f"A3:D{3 + len(long_rows)}"
+        lw.freeze_panes = "A4"
 
 
 def table_to_excel(title: str, columns: list[dict], rows: list[dict], label: str | None = None,

@@ -14,10 +14,10 @@ const BD_METRICS: [string, string][] = [["open", "Total AR"], ["past_due", "Past
 export function BreakdownPage() {
   const { ws, asOf, filters, rev, bdDim, bdCompare, bdMetric, report } = useApp();
   const set = useApp((s) => s.set);
-  const { data: B, error } = useFetch(() => getJSON(`/api/workspaces/${ws.id}/breakdown${qs({
+  const { data: B, error, loading } = useFetch(() => getJSON(`/api/workspaces/${ws.id}/breakdown${qs({
     dimension: bdDim || "credit_analyst", as_of: asOf, compare: bdCompare, filters: filters.length ? filters : null })}`),
   [ws.id, rev, bdDim, bdCompare]);
-  if (error) return <ErrorNote msg={error} />;
+  if (error && !B) return <ErrorNote msg={error} />;
   if (!B) return <Loading what="the breakdown" />;
   const labels = (report && report.period_labels) || {};
   const lbl = (d: string) => labels[d] || d;
@@ -51,19 +51,20 @@ export function BreakdownPage() {
     B.compare && moves("vs_compare", `Biggest moves ${cmpLabel}`)].filter(Boolean);
 
   return (
-    <div className="page">
+    <div className={`page${loading ? " is-updating" : ""}`} aria-busy={loading}>
       <Card>
         <div className="flex flex-wrap items-center gap-3">
           <label className="field inline"><span>Break down by</span>
-            <select id="bd-dim" value={B.dimension} onChange={(e) => set({ bdDim: e.target.value })}>
+            <select id="bd-dim" value={bdDim || B.dimension} onChange={(e) => set({ bdDim: e.target.value })}>
               {(B.dimensions || []).map((d: any) => <option key={d.key} value={d.key}>{d.label}</option>)}
             </select></label>
           <label className="field inline"><span>Compare with</span>
-            <select id="bd-cmp" value={B.compare || ""} onChange={(e) => set({ bdCompare: e.target.value || null })}>
+            <select id="bd-cmp" value={bdCompare ?? B.compare ?? ""} onChange={(e) => set({ bdCompare: e.target.value || null })}>
               <option value="">— none —</option>
               {earlier.map((d) => <option key={d} value={d}>{lbl(d)}</option>)}
             </select></label>
           <Seg options={BD_METRICS} value={metric} onChange={(v) => set({ bdMetric: v })} />
+          {loading && <span className="updating-pill" role="status">Updating…</span>}
           <LinkBtn className="ml-auto" onClick={exportXlsx}>Export ›</LinkBtn>
         </div>
         <p className="mt-2 text-[13px] text-[var(--muted)]">{B.dim_label} on <b>{lbl(B.as_of)}</b> · last day {B.prior ? lbl(B.prior) : "—"} ·
