@@ -103,11 +103,19 @@ def run() -> int:
     db_path = str(home / "closeloop.db")
     _ensure_samples(home / "samples")
     port = int(os.environ.get("CLOSELOOP_PORT") or _free_port())
-    url = f"http://127.0.0.1:{port}/"
+
+    app = create_app(db_path)
+    # Open straight to the dashboard of the portfolio you last looked at (or your only one with data),
+    # so reopening the app shows your report, not the portfolio grid. The frontend reads the same hash.
+    try:
+        start = app.state.store.pick_start_workspace()
+    except Exception:
+        start = None
+    url = f"http://127.0.0.1:{port}/" + (f"#/w/{start}" if start else "")
 
     # log_config=None skips uvicorn's colourised log setup, which also probes isatty.
     server = uvicorn.Server(
-        uvicorn.Config(create_app(db_path), host="127.0.0.1", port=port, log_level="warning", log_config=None)
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -121,9 +129,7 @@ def run() -> int:
         _idle(thread.is_alive)
         return 0
 
-    try:
-        import webview  # type: ignore
-    except ImportError:
+    def _open_in_browser() -> int:
         import webbrowser
 
         webbrowser.open(url)
@@ -132,9 +138,84 @@ def run() -> int:
         _idle(thread.is_alive)
         return 0
 
-    webview.create_window(APP_NAME, url, width=WINDOW_W, height=WINDOW_H, min_size=(960, 640))
-    webview.start()  # blocks until the window is closed
+    try:
+        import webview  # type: ignore
+    except ImportError:
+        return _open_in_browser()
+
+    try:
+        webview.create_window(APP_NAME, url, width=WINDOW_W, height=WINDOW_H, min_size=(960, 640),
+                              js_api=DesktopApi(webview))
+        webview.start()  # blocks until the window is closed
+    except Exception as exc:  # no usable GUI backend at runtime — don't crash, fall back to a browser
+        print(f"CloseLoop could not open a native window ({exc}); opening in your browser instead.",
+              file=sys.stderr)
+        return _open_in_browser()
     return 0
+
+
+_FILE_TYPES = {".csv": "CSV file (*.csv)", ".xlsx": "Excel workbook (*.xlsx)", ".html": "Web page (*.html)",
+               ".pdf": "PDF (*.pdf)"}
+
+
+class DesktopApi:
+    """Called from the page as ``window.pywebview.api.*``: the window's own Save-as and folder dialogs, so
+    people choose where every export goes (an embedded browser can't download files by itself)."""
+
+    def __init__(self, webview_module):
+        self._wv = webview_module
+
+    def _dialog(self, kind: str):
+        fd = getattr(self._wv, "FileDialog", None)          # pywebview 5+
+        if fd is not None:
+            return getattr(fd, kind)
+        return getattr(self._wv, f"{kind}_DIALOG")          # older pywebview
+
+    def _window(self):
+        wins = getattr(self._wv, "windows", None) or []
+        return wins[0] if wins else None
+
+    def save_file(self, filename: str, data_b64: str, folder: str = "") -> dict:
+        import base64
+
+        from .api import safe_filename
+
+        try:
+            name = safe_filename(filename)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        win = self._window()
+        if win is None:
+            return {"error": "No window"}
+        ext = Path(name).suffix.lower()
+        start = folder if folder and Path(folder).is_dir() else str(Path.home() / "Downloads")
+        try:
+            picked = win.create_file_dialog(self._dialog("SAVE"), directory=start, save_filename=name,
+                                            file_types=(_FILE_TYPES.get(ext, "All files (*.*)"), "All files (*.*)"))
+        except Exception as exc:  # noqa: BLE001 — report it to the page, which falls back to a folder save
+            return {"error": f"The Save dialog couldn't open ({exc})."}
+        if not picked:
+            return {"cancelled": True}
+        path = Path(picked[0] if isinstance(picked, (list, tuple)) else picked)
+        if not path.suffix:
+            path = path.with_suffix(ext)
+        try:
+            path.write_bytes(base64.b64decode(data_b64))
+        except OSError as exc:
+            return {"error": f"Couldn't save to {path.parent} ({exc.strerror or exc}). Pick another folder."}
+        return {"saved": True, "path": str(path), "folder": str(path.parent), "filename": path.name}
+
+    def choose_folder(self, start: str = "") -> dict:
+        win = self._window()
+        if win is None:
+            return {"cancelled": True}
+        try:
+            picked = win.create_file_dialog(self._dialog("FOLDER"), directory=start or str(Path.home()))
+        except Exception as exc:  # noqa: BLE001
+            return {"error": str(exc)}
+        if not picked:
+            return {"cancelled": True}
+        return {"folder": str(picked[0] if isinstance(picked, (list, tuple)) else picked)}
 
 
 if __name__ == "__main__":

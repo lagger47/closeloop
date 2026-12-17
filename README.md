@@ -15,7 +15,7 @@ Switch the lens in one click across **credit analyst, dispute analyst, AR owner,
 
 ## The views
 
-- **Overview (management).** A scrollable dashboard: an **insight strip** that reads the day in plain English, a KPI row (Total AR, current, past due + %, collected, **baseline target + attainment**, deductions open/resolved, customers, analysts), trend charts (**AR & past due**, **collected vs baseline**, **daily collections by aging bucket**), and as-of splits (aging, today's collections by bucket, AR by region and business unit, top analysts, top customers).
+- **Overview (management).** A scrollable dashboard that opens with an **executive summary** — a plain-English read of the day (headline + tone-tagged bullets), a **key-ratio strip** (past due %, collections attainment, top-5 concentration, deductions cleared), an **AR-movement waterfall** (opening → collections → net new billing → closing, which reconciles to the cent) and a **"needs attention"** list (biggest past-due increases, off-target analysts). Then the KPI row (Total AR, current, past due + %, collected, **baseline target + attainment**, deductions open/resolved, customers, analysts), trend charts (**AR & past due**, **collected vs baseline**, **daily collections by aging bucket**), and as-of splits (aging, today's collections by bucket, AR by region and business unit, top analysts, top customers).
 - **Explore (a chart for every aspect).** One grid, one chart for *every* dimension in the book — credit/dispute analyst, AR owner, team, leader, region, country, plant, business unit, product group, customer group and customer — for whichever measure you pick (Total AR, past due, current, collected, deductions open/resolved, credit memos or baseline attainment). Pick a **compare day** and every chart flips to day-over-day **movement**: diverging bars show who grew and who paid down, green for the healthy direction. This is the comparison a static BI extract of the same daily snapshots *can't* give you — collected and resolved need the keyed day-on-day diff the engine computes. Numbers are shown in `$` compactly where big, but hover any bar for the exact figure to the cent.
 
   ![Explore](docs/img/ar-explore.png)
@@ -24,7 +24,20 @@ Switch the lens in one click across **credit analyst, dispute analyst, AR owner,
 - **Customers.** Top customers by AR and by past due, plus a full table with past-due %, collected and deductions.
 - **Mapping.** The customer → credit/dispute-analyst table, editable inline or replaceable by upload.
 - **Columns & rules.** Map each column to its role, and set the **row-classification rules** (first match wins, AND/OR conditions on any column) that decide what counts as an invoice, credit memo, deduction or payment — with a live preview. Only invoices count toward the AR book; credits and deductions are reported separately.
-- **Daily uploads.** Every day's file, with row counts and a delete.
+- **Daily uploads.** Every day's file, with row counts and a delete — plus **auto-import**: paste the path of the folder your daily AR report lands in (a OneDrive- or SharePoint-synced folder on the machine works perfectly) and CloseLoop rescans it on a timer and imports each new day on its own. No login, no Graph API, nothing leaves the machine — so it works offline and respects a locked-down laptop's controls. There's a **Scan now** button and a live last-sync status.
+
+## Why CloseLoop, not a BI dashboard?
+
+A BI dashboard (Power BI, Tableau, …) draws charts over data you've already modelled and published to a cloud workspace. CloseLoop is purpose-built for the one job — the daily global AR report — and ships the receivables logic in the box.
+
+| | CloseLoop AR | A typical BI dashboard |
+|---|---|---|
+| **Setup** | Download, unzip, run. No server, no licence, no account. | An IT project: gateway, published dataset, a paid licence per viewer. |
+| **Daily refresh** | Point it at your synced AR folder — each new day imports itself. | A scheduled refresh you build, host and keep alive. |
+| **Privacy** | Runs on your laptop; the data never leaves the machine. | Data is published to a cloud workspace / tenant to be useful. |
+| **Insight** | Writes the executive summary and flags what to chase today. | Draws charts — you read and interpret them yourself. |
+| **Collections math** | Collections & deductions-resolved derived from the day-on-day change — no payments feed. | Needs a cash-application feed wired in to model collections. |
+| **Leadership pack** | One click to a formatted Excel workbook and a print-to-PDF report. | Export is an add-on, often per page or per user. |
 
 ## Why it works this way
 
@@ -54,6 +67,24 @@ Open the app, click **Load demo data** to explore the demo portfolio, or **New p
 docker build -t closeloop . && docker run -p 8000:8000 -v closeloop-data:/data closeloop
 ```
 
+## The Summary tab
+
+One tab for the questions a CFO asks, all taken from the same daily global AR report:
+
+- **Top N lists** (pick 5, 6, 10, 15 or any number with *Show top*): the top customers by past due, split by how overdue, and the top plants by open disputes, split by dispute reason with each value.
+- **Every plant, customer by customer** (or region, BU, country, customer group, any mapped dimension). Shows Total AR, past due, open disputes, disputes resolved this month, promises to pay and cash collected this month. Click a plant's bar to list its customers.
+- **Disputes by plant and reason**, and the customers with the most in dispute.
+- **Promises to pay by plant and aging bucket**. Also tracks **promises kept**: how much of what was promised on the month's opening book has been paid since. Plus the cash **collected on a promise** this month.
+- **Customer trends.** The biggest customers' AR, past due, disputes and promises day by day. Includes the biggest movers since the month start.
+
+Every card opens its full table, which you can export to CSV or Excel.
+
+**Every table can be exported:** each table has its own *Export CSV / Excel* buttons, and the figures behind any chart click can be exported too.
+
+**The Excel report** also has *Customers by past due* (every customer, split by aging bucket) and *Plant disputes by reason* (every plant, each reason's amount) sheets. Type how many to show in the yellow *Show top* cell, then Data › Reapply. The chart shows the same rows.
+
+**Saving exports:** by default every export (the full report, or any table's CSV / Excel) asks where to save it. Under **Export › Where to save…** you can instead pick a folder that every export goes straight into. Filters and the day picker apply here as everywhere else.
+
 ## How your file is read
 
 One row per open item, in the layout your ERP exports. CloseLoop auto-detects the columns by their names — `Amount in USD`, `Account`, `Name 1`, `Document Type`, `Net Due Date`, `Overdue / Current-Future`, `Aging Bucket`, `Region`, `Plant`, `BU`, `Product Group`, `Country`, `Customer Group`, `Teams Responsible for Action`, `Portfolio Finance Leader` and more — and you can adjust any of them under **Columns & rules**. Put the date in the file name (e.g. `Global_AR_Report_2026-12-11.csv`) or it is read from the file.
@@ -66,6 +97,29 @@ pytest -m "not e2e"     # unit + API tests
 pytest -m e2e           # browser walkthrough (needs Playwright + Chromium)
 ruff check .
 ```
+
+### The web app (React)
+
+The interface is a React + TypeScript app in `frontend/` (Vite, Tailwind CSS, Apache ECharts for charts,
+AG Grid Community for tables). It is **built into the Python package** (`src/closeloop/web/ui`) and that
+build is committed, so running CloseLoop, `pip install` and the desktop exe need no Node.js — everything is
+bundled locally and works offline. Only rebuild it when you change the UI:
+
+```bash
+cd frontend
+npm install
+npm run dev      # live-reload UI on :5173, proxied to a backend on :8765 (closeloop serve --port 8765)
+npm run build    # type-check + write the production build into src/closeloop/web/ui
+```
+
+The previous single-file UI is still served at `/classic`.
+
+### Months of history
+
+Each view reads only the days it shows — the current month plus the last 30 days — and parsed days sit in a
+bounded cache, so memory stays flat as uploads accumulate. Measured on 130 daily uploads of 20,200 rows each
+(six months, 395 MB of files): about 600 MB of memory, the first report in about 24 s (9 s after a restart,
+which the start-up warm-up runs in the background), then 0.2–2 s per view.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module layout and [docs/DEMO.md](docs/DEMO.md) for a guided tour.
 
