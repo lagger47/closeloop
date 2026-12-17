@@ -596,7 +596,7 @@ def _cfo_snap(rows):
 
 
 def test_cfo_view_breaks_each_plant_down_by_customer_and_tracks_promises():
-    """The CFO view: per plant, per customer — AR, past due, disputes and promises — plus whether the
+    """The Summary view: per plant, per customer — AR, past due, disputes and promises — plus whether the
     promises on the month's opening book were paid, and cash collected on a promise this month."""
     m = {**_mapping(), "status": "Collection Status"}
     d0 = _cfo_snap([  # last upload of January = the February opening book

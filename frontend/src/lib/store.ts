@@ -1,13 +1,14 @@
 import { create } from "zustand";
 import { getJSON, sendJSON, qs, ApiError } from "./api";
 import { setCurrency } from "./format";
+import { saveBlob, fetchBlob } from "./save";
 
 export type Filter = { column: string; op: string; value: string[] };
 export type Tab = "overview" | "cfo" | "month" | "collections" | "disputes" | "analysts" | "breakdown" | "leaders"
   | "customers" | "mapping" | "setup" | "uploads";
 
 export const TABS: [Tab, string][] = [
-  ["overview", "Overview"], ["cfo", "CFO view"], ["month", "Month trend"], ["collections", "Collections"], ["disputes", "Disputes"],
+  ["overview", "Overview"], ["cfo", "Summary"], ["month", "Month trend"], ["collections", "Collections"], ["disputes", "Disputes"],
   ["analysts", "Analyst contest"], ["breakdown", "Breakdown"], ["leaders", "Leaders"],
   ["customers", "Customers"], ["mapping", "Mapping"], ["setup", "Columns & rules"], ["uploads", "Daily uploads"],
 ];
@@ -123,13 +124,23 @@ export function exportUrl(kind: "html", extra = "") {
   return `/api/workspaces/${ws.id}/export.${kind}${qs({ as_of: asOf, _t: Date.now() })}${extra}`;
 }
 export async function exportXlsx() {
-  // A packaged webview ignores <a download>, so the server writes the workbook to Downloads itself.
+  // The whole report as Excel, saved where the user picks (see lib/save.ts).
   const { ws, asOf, toast } = useApp.getState();
-  toast("Saving Excel…", "", 2000);
+  toast("Preparing the Excel report…", "", 2500);
   try {
-    const r: any = await sendJSON(`/api/workspaces/${ws.id}/save.xlsx${qs({ as_of: asOf })}`, "POST", {});
-    toast(`Saved to ${r.folder} — ${r.filename}`, "good", 9000);
+    const { blob, name } = await fetchBlob(`/api/workspaces/${ws.id}/export.xlsx${qs({ as_of: asOf })}`);
+    await saveBlob(name || "AR_report.xlsx", blob, toast);
   } catch (err) {
-    toast("Couldn't save the Excel file: " + (err as Error).message, "bad", 8000);
+    toast("Couldn't export the Excel report: " + (err as Error).message, "bad", 8000);
+  }
+}
+export async function saveHtmlReport() {
+  const { ws, asOf, toast } = useApp.getState();
+  try {
+    const { blob } = await fetchBlob(`/api/workspaces/${ws.id}/export.html${qs({ as_of: asOf })}`);
+    const name = `${(ws.name || "AR").replace(/[^A-Za-z0-9]+/g, "_")}_AR_report_${asOf || "latest"}.html`;
+    await saveBlob(name, blob, toast);
+  } catch (err) {
+    toast("Couldn't export the web report: " + (err as Error).message, "bad", 8000);
   }
 }

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Home, Plus, Sparkles, Moon, Sun, ChevronsLeft, ChevronsRight, Upload, ChevronLeft, ChevronRight,
-  ChevronDown, FileSpreadsheet, FileText, Globe, X, Filter as FilterIcon, FileUp } from "lucide-react";
-import { useApp, exportXlsx, exportUrl, TABS, type Tab } from "../lib/store";
+  ChevronDown, FileSpreadsheet, FileText, Globe, FolderOpen, X, Filter as FilterIcon, FileUp } from "lucide-react";
+import { useApp, exportXlsx, saveHtmlReport, exportUrl, TABS, type Tab } from "../lib/store";
+import { exportSettings, setExportSettings, chooseFolder, isDesktop, type ExportSettings } from "../lib/save";
 import { useUI } from "../lib/theme";
 import { api, sendJSON, uploadFile } from "../lib/api";
-import { Btn, cx } from "./ui";
+import { Btn, cx, TopNPicker } from "./ui";
 
 /* ------------------------------------------------------------ sidebar */
 function initials(name: string) {
@@ -75,6 +76,7 @@ export function Sidebar({ onNew, onDemo }: { onNew: () => void; onDemo: () => vo
 export function Topbar({ onUpload }: { onUpload: (f: File) => void }) {
   const { ws, report, asOf, setAsOf, stepDay } = useApp();
   const [open, setOpen] = useState(false);
+  const [where, setWhere] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -103,6 +105,7 @@ export function Topbar({ onUpload }: { onUpload: (f: File) => void }) {
       <div className="flex items-center gap-2">
         <input ref={file} id="file-upload" type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls"
           onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) onUpload(f); e.target.value = ""; }} />
+        {report && <TopNPicker id="top-n" />}
         <Btn onClick={() => file.current?.click()} title="Upload a day's report (U)"><Upload size={15} /> Upload day</Btn>
         {report && (
           <div className="relative" ref={menu}>
@@ -115,12 +118,62 @@ export function Topbar({ onUpload }: { onUpload: (f: File) => void }) {
                   <span className="flex items-center gap-2"><FileText size={15} /> PDF report</span><small>opens &amp; prompts Save as PDF</small></a>
                 <a role="menuitem" id="exp-html" target="_blank" rel="noopener" href="#" onClick={(e) => { e.currentTarget.href = exportUrl("html"); setOpen(false); }}>
                   <span className="flex items-center gap-2"><Globe size={15} /> Web report</span><small>open in a new tab to view</small></a>
+                <button role="menuitem" id="exp-html-save" onClick={() => { setOpen(false); saveHtmlReport(); }}>
+                  <span className="flex items-center gap-2"><Globe size={15} /> Save web report</span><small>.html file to share</small></button>
+                <button role="menuitem" id="exp-where" onClick={() => { setOpen(false); setWhere(true); }}>
+                  <span className="flex items-center gap-2"><FolderOpen size={15} /> Where to save…</span><small>ask every time, or a set folder</small></button>
               </div>
             )}
           </div>
         )}
       </div>
+      <SaveLocationDialog open={where} onClose={() => setWhere(false)} />
     </header>
+  );
+}
+
+/* Export › Where to save…: a Save-as dialog every time (default), or always straight into one folder. */
+export function SaveLocationDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [s, setS] = useState<ExportSettings | null>(null);
+  const [mode, setMode] = useState<"ask" | "folder">("ask");
+  const [folder, setFolder] = useState("");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!open) { ref.current?.close(); return; }
+    ref.current?.showModal();
+    setErr("");
+    exportSettings(true).then((x) => { setS(x); setMode(x.mode); setFolder(x.folder || x.default_folder); }).catch((e) => setErr(e.message));
+  }, [open]);
+  const desktop = isDesktop();
+  return (
+    <dialog ref={ref} className="modal" id="modal-where" onClose={onClose}>
+      <form onSubmit={async (e) => {
+        e.preventDefault();
+        try {
+          await setExportSettings({ mode, folder: mode === "folder" ? folder : (s?.folder || "") });
+          useApp.getState().toast(mode === "ask" ? "You'll be asked where to save each export." : `Exports will be saved to ${folder}`, "good", 6000);
+          onClose();
+        } catch (er) { setErr((er as Error).message); }
+      }}>
+        <h2 className="text-lg font-semibold">Where to save exports</h2>
+        <p className="muted mt-1 text-[13.5px]">Applies to every export: the full report and any table's CSV or Excel.</p>
+        <label className="mt-4 flex items-start gap-2"><input type="radio" name="where" checked={mode === "ask"} onChange={() => setMode("ask")} />
+          <span><b>Ask me every time</b><br /><small className="muted">A “Save as” window opens so you can pick the folder and file name.</small></span></label>
+        <label className="mt-3 flex items-start gap-2"><input type="radio" name="where" checked={mode === "folder"} onChange={() => setMode("folder")} />
+          <span><b>Always save to this folder</b><br /><small className="muted">No questions — handy for a shared drive or a reports folder.</small></span></label>
+        <div className="mt-2 flex gap-2 pl-6">
+          <input id="where-folder" className="input flex-1" value={folder} disabled={mode !== "folder"} onChange={(e) => setFolder(e.target.value)}
+            placeholder={s?.default_folder || "C:\\Users\\you\\Documents\\AR reports"} />
+          {desktop && <Btn type="button" disabled={mode !== "folder"} onClick={async () => { const f = await chooseFolder(folder); if (f) setFolder(f); }}>Browse…</Btn>}
+        </div>
+        {err && <p className="mt-3 text-[13px] text-[var(--bad)]">{err}</p>}
+        <div className="mt-5 flex justify-end gap-2">
+          <Btn type="button" onClick={onClose}>Cancel</Btn>
+          <Btn type="submit" variant="primary" id="where-save">Save</Btn>
+        </div>
+      </form>
+    </dialog>
   );
 }
 

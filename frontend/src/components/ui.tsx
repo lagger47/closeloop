@@ -5,8 +5,10 @@ import { X, Download, Search, ChevronRight } from "lucide-react";
 import type { GridApi } from "ag-grid-community";
 import { DataGrid, type Col } from "./DataGrid";
 import { SplitBar } from "../charts/charts";
-import { exportXlsx } from "../lib/store";
+import { useApp } from "../lib/store";
+import { saveBlob, fetchBlob, fileSafe } from "../lib/save";
 import { num, signedText } from "../lib/format";
+import { useUI } from "../lib/theme";
 
 export const cx = clsx;
 
@@ -123,6 +125,28 @@ function Modal({ label, wide, children }: { label: string; wide?: boolean; child
   );
 }
 
+/* Save the table in the modal exactly as shown (search, sort and filters applied), as CSV or Excel. */
+async function saveTable(table: TableDesc, grid: GridApi | null, kind: "csv" | "xlsx") {
+  const toast = useApp.getState().toast;
+  const name = fileSafe(table.plain || (typeof table.title === "string" ? table.title : "table"));
+  try {
+    if (kind === "csv") {
+      const csv = grid ? grid.getDataAsCsv() || "" : "";
+      await saveBlob(`${name}.csv`, new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), toast);
+      return;
+    }
+    const rows: any[] = [];
+    if (grid) grid.forEachNodeAfterFilterAndSort((n) => { if (n.data) rows.push(n.data); });
+    else rows.push(...table.rows);
+    const sub = typeof table.sub === "string" ? table.sub : "";
+    const { blob } = await fetchBlob("/api/table.xlsx", { title: name, subtitle: sub, label: table.label || null,
+      columns: table.columns.map((c) => ({ key: c.key, label: c.label, kind: c.kind || "money" })), rows });
+    await saveBlob(`${name}.xlsx`, blob, toast);
+  } catch (err) {
+    toast(`Couldn't export the table: ${(err as Error).message}`, "bad", 8000);
+  }
+}
+
 export function Overlays() {
   const { drill, table, onFocus } = useOverlay();
   const [q, setQ] = useState("");
@@ -155,8 +179,8 @@ export function Overlays() {
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <label className="search-box"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${num(table.rows.length)} rows`} /></label>
           <span className="flex-1" />
-          <Btn size="sm" onClick={() => api.current?.exportDataAsCsv({ fileName: `${table.plain || "table"}.csv` })}><Download size={14} /> CSV</Btn>
-          <Btn size="sm" data-table-xlsx onClick={() => exportXlsx()}><Download size={14} /> Excel workbook</Btn>
+          <Btn size="sm" data-table-csv onClick={() => saveTable(table, api.current, "csv")}><Download size={14} /> CSV</Btn>
+          <Btn size="sm" data-table-xlsx onClick={() => saveTable(table, api.current, "xlsx")}><Download size={14} /> Excel</Btn>
         </div>
         <DataGrid rows={table.rows} columns={table.columns} label={table.label} rank={table.rank} quickFilter={q}
           height={Math.min(560, 46 + table.rows.length * 36 + 30)} gridRef={api} testId="modal-grid" />
@@ -198,5 +222,29 @@ export function Toasts({ items }: { items: { id: number; msg: string; kind: stri
     <div className="toasts" aria-live="polite">
       {items.map((t) => <div key={t.id} className={cx("toast", t.kind)}>{t.msg}</div>)}
     </div>
+  );
+}
+
+/* ------------------------------------------------------------ "show top N" picker (shared by every ranking) */
+const TOP_CHOICES = [3, 5, 6, 8, 10, 12, 15, 20, 25, 30, 50, 100];
+export function TopNPicker({ fallback = 10, id }: { fallback?: number; id?: string }) {
+  const topN = useUI((s) => s.topN), setTopN = useUI((s) => s.setTopN);
+  const [custom, setCustom] = useState(false);
+  const v = topN ?? fallback;
+  const choices = TOP_CHOICES.includes(v) ? TOP_CHOICES : [...TOP_CHOICES, v].sort((a, b) => a - b);
+  return (
+    <label className="field inline top-n" title="How many to show in every top-N chart and list">
+      <span>Show top</span>
+      {custom ? (
+        <input id={id} type="number" min={1} max={500} className="w-20" defaultValue={v} autoFocus={custom}
+          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+          onBlur={(e) => { const n = Number(e.target.value); if (n > 0) setTopN(n); setCustom(false); }} />
+      ) : (
+        <select id={id} value={String(v)} onChange={(e) => { if (e.target.value === "other") setCustom(true); else setTopN(Number(e.target.value)); }}>
+          {choices.map((n) => <option key={n} value={n}>{n}</option>)}
+          <option value="other">Other…</option>
+        </select>
+      )}
+    </label>
   );
 }

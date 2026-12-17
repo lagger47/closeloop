@@ -1,5 +1,6 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { EChart, baseTooltip, type ChartTheme } from "./EChart";
+import { useUI } from "../lib/theme";
 import { money, C, SERIES, bucketColor, orderBuckets, BUCKET_ORDER, type MoneyOpts } from "../lib/format";
 
 type Fmt = (v: number, o?: MoneyOpts) => string;
@@ -14,7 +15,8 @@ export function Empty({ children = "No data." }: { children?: React.ReactNode })
 export function HBars({ rows, value = "open", label = "name", fmt = money, color = C.ar, top = 12, onPick }: {
   rows: any[]; value?: string; label?: string; fmt?: Fmt; color?: string; top?: number; onPick?: (row: any) => void;
 }) {
-  const data = (rows || []).slice(0, top);
+  const n = useUI((s) => s.topN) ?? top;
+  const data = useMemo(() => (rows || []).slice(0, n), [rows, n]);
   const option = useCallback((t: ChartTheme) => {
     const names = data.map((r) => String(r[label] ?? "—"));
     return {
@@ -47,7 +49,8 @@ export function HBars({ rows, value = "open", label = "name", fmt = money, color
 export function DivBars({ rows, value = "delta", label = "name", fmt = money, goodDown = false, top = 12 }: {
   rows: any[]; value?: string; label?: string; fmt?: Fmt; goodDown?: boolean; top?: number;
 }) {
-  const data = (rows || []).slice(0, top);
+  const n = useUI((s) => s.topN) ?? top;
+  const data = useMemo(() => (rows || []).slice(0, n), [rows, n]);
   const option = useCallback((t: ChartTheme) => {
     const good = "#0f9d58", bad = "#d93025";
     const col = (d: number) => (d === 0 ? t.grid : (goodDown ? d < 0 : d > 0) ? good : bad);
@@ -234,4 +237,54 @@ export function AttBar({ value }: { value: number | null | undefined }) {
       <span className="tabular-nums text-xs">{(v * 100).toFixed(0)}%</span>
     </span>
   );
+}
+
+/* ---------------------------------------------------------------- ranked bars split into parts
+   (e.g. plants' open disputes by reason, customers' past due by aging bucket). One bar per row, its
+   segments in fixed part order; the total is written at the end of the bar, larger segments carry
+   their own value, and the tooltip lists every part. Parts beyond the palette fold into "Other". */
+export type Part = { key: string; label: string; color?: string };
+export function StackedHBars({ rows, parts, label = "name", fmt = money, top = 10, onPick, totalKey }: {
+  rows: any[]; parts: Part[]; label?: string; fmt?: Fmt; top?: number; onPick?: (row: any) => void; totalKey?: string;
+}) {
+  const n = useUI((s) => s.topN) ?? top;
+  const data = useMemo(() => (rows || []).slice(0, n), [rows, n]);
+  const option = useCallback((t: ChartTheme) => {
+    const names = data.map((r) => String(r[label] ?? "—"));
+    const total = (r: any) => (totalKey ? r[totalKey] || 0 : parts.reduce((s, p) => s + Math.max(0, r[p.key] || 0), 0));
+    const max = Math.max(1, ...data.map(total));
+    return {
+      grid: { left: 168, right: 80, top: 34, bottom: 4 },
+      legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 10, itemHeight: 10, itemGap: 28,
+        textStyle: { color: t.muted, fontSize: 12 }, data: parts.map((p) => p.label) },
+      tooltip: { ...baseTooltip(t), trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: "rgba(127,127,127,.08)" } },
+        formatter: (ps: any[]) => {
+          const r = data[ps[0].dataIndex];
+          const lines = parts.map((p, i) => Math.abs(r[p.key] || 0) <= 0.004 ? "" :
+            `<div><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${p.color || SERIES[i % SERIES.length]};margin-right:6px"></span>${esc(p.label)}: <b>${esc(fmt(r[p.key], { precise: true }))}</b></div>`).join("");
+          return `<div style="font-weight:600;margin-bottom:2px">${esc(r[label])} · ${esc(fmt(total(r), { precise: true }))}</div>${lines}${onPick ? "<div style='opacity:.6'>click for detail</div>" : ""}`;
+        } },
+      xAxis: { type: "value", show: false, max },
+      yAxis: { type: "category", inverse: true, data: names, axisLine: { show: false }, axisTick: { show: false },
+        axisLabel: { color: t.text, fontSize: 12, width: 156, overflow: "truncate", margin: 10 }, triggerEvent: !!onPick },
+      series: [
+        ...parts.map((p, i) => ({
+          name: p.label, type: "bar", stack: "s", barWidth: 16, cursor: onPick ? "pointer" : "default",
+          itemStyle: { color: p.color || SERIES[i % SERIES.length], borderColor: t.surface, borderWidth: 1 },
+          data: data.map((r) => Math.max(0, r[p.key] || 0)),
+          label: { show: true, position: "inside", color: "#fff", fontSize: 11,
+            formatter: (q: any) => (q.value / max > 0.12 ? fmt(q.value, { compact: true }) : "") },
+        })),
+        { name: "__total", type: "bar", stack: "s", barWidth: 16, data: data.map(() => 0), tooltip: { show: false },
+          label: { show: true, position: "right", color: t.muted, fontSize: 12,
+            formatter: (q: any) => fmt(total(data[q.dataIndex]), { compact: true }) } },
+      ],
+    };
+  }, [data, parts, label, fmt, onPick, totalKey]);
+  if (!data.length) return <Empty />;
+  return <EChart option={option} height={data.length * 32 + 46} className="chart-stacked"
+    onClick={onPick ? (p) => {
+      const i = p.componentType === "yAxis" ? data.findIndex((r) => String(r[label]) === p.value) : p.dataIndex;
+      if (i >= 0) onPick(data[i]);
+    } : undefined} />;
 }

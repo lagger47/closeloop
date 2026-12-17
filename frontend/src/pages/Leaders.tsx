@@ -1,8 +1,9 @@
 import { useLeaders, dimDrill } from "../lib/drills";
 import { exportXlsx } from "../lib/store";
+import { useUI } from "../lib/theme";
 import { monthLabel, C } from "../lib/format";
 import { HBars } from "../charts/charts";
-import { Card, Grid2, Loading, ErrorNote, PageHead, SectLabel, SubH, TableCard, openDrill } from "../components/ui";
+import { Card, Grid2, Loading, ErrorNote, PageHead, SectLabel, SubH, TableCard, TopNPicker, openDrill } from "../components/ui";
 import { DataGrid, col } from "../components/DataGrid";
 import { COLS_GENERAL, COLS_DISPUTE } from "../lib/columns";
 
@@ -34,6 +35,7 @@ const DISP_REASON_COLS = [col("dispute_analyst", "Dispute analyst", "text"), ...
 
 export function LeadersPage() {
   const { data: L, error } = useLeaders();
+  const topN = useUI((s) => s.topN) ?? 5;
   if (error) return <ErrorNote msg={error} />;
   if (!L) return <Loading what="the leaders" />;
   return (
@@ -41,8 +43,9 @@ export function LeadersPage() {
       <PageHead onExport={exportXlsx} exportLabel="Export all leader tables ›">
         Who is performing how, as of <b>{(L.period_labels || {})[L.as_of] || L.as_of}</b> · month to date in {monthLabel((L.team || {}).month || (L.as_of || "").slice(0, 7))}
       </PageHead>
-      <SectLabel>Top 5 customers</SectLabel>
-      <Card><DataGrid rows={L.top_customers || []} columns={COLS_GENERAL} label="Customer" rank testId="top-customers" /></Card>
+      <SectLabel>Top {topN} customers</SectLabel>
+      <Card actions={<TopNPicker fallback={5} />} title="Ranked by Total AR">
+        <DataGrid rows={(L.customers_ranked || L.top_customers || []).slice(0, topN)} columns={COLS_GENERAL} label="Customer" rank testId="top-customers" /></Card>
       <Section title="Region" rows={L.regions} dim="region" />
       <Section title="Country" rows={L.countries} dim="country" />
       <Section title="Credit analyst" rows={L.credit_analysts} dim="credit_analyst" />

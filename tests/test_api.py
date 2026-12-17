@@ -570,3 +570,45 @@ def test_cfo_endpoint_groups_customers_promises_and_filters(demo_ws, client):
     f = client.get(base, params={"filters": flt}).json()
     assert [g["name"] for g in f["groups"]] == [first]
     assert client.get(base, params={"filters": "nope"}).status_code == 422
+
+
+def test_table_export_and_save_to_a_chosen_folder(client, tmp_path):
+    import base64
+
+    from openpyxl import load_workbook
+
+    body = {"title": "Top customers", "label": "Customer",
+            "columns": [{"key": "open", "label": "Total AR", "kind": "money"}, {"key": "pastdue_pct", "label": "PD %", "kind": "pct"}],
+            "rows": [{"name": "Acme", "open": 1234.5, "pastdue_pct": 0.25}, {"name": "Globex", "open": None, "pastdue_pct": None}]}
+    r = client.post("/api/table.xlsx", json=body)
+    assert r.status_code == 200
+    ws = load_workbook(io.BytesIO(r.content)).active
+    assert [c.value for c in ws[4]] == ["Customer", "Total AR", "PD %"]
+    assert ws["A5"].value == "Acme" and ws["B5"].value == 1234.5 and ws["C5"].number_format == "0.0%"
+    # a JSON body is required (a plain form post from another site can't write files)
+    assert client.post("/api/files/save", data={"filename": "x.csv", "data_b64": ""}).status_code in (415, 422)
+
+    # "always save to this folder"
+    s = client.put("/api/export-settings", json={"mode": "folder", "folder": str(tmp_path)}).json()
+    assert s["mode"] == "folder" and s["folder"] == str(tmp_path)
+    b64 = base64.b64encode(r.content).decode()
+    one = client.post("/api/files/save", json={"filename": "Top customers.xlsx", "data_b64": b64}).json()
+    two = client.post("/api/files/save", json={"filename": "Top customers.xlsx", "data_b64": b64}).json()
+    assert one["folder"] == str(tmp_path) and (tmp_path / "Top customers.xlsx").read_bytes() == r.content
+    assert two["filename"] == "Top customers (1).xlsx"          # never overwrites
+    # folders in the name are stripped; only export file types; a missing folder is refused
+    sub = client.post("/api/files/save", json={"filename": "../../evil.csv", "data_b64": "YQ=="}).json()
+    assert sub["path"] == str(tmp_path / "evil.csv")
+    assert client.post("/api/files/save", json={"filename": "run.exe", "data_b64": "YQ=="}).status_code == 422
+    assert client.put("/api/export-settings", json={"mode": "folder", "folder": str(tmp_path / "nope")}).status_code == 422
+    assert client.put("/api/export-settings", json={"mode": "ask"}).json()["mode"] == "ask"
+
+
+def test_summary_customers_carry_past_due_by_bucket(demo_ws, client):
+    d = client.get(f"/api/workspaces/{demo_ws['id']}/cfo").json()
+    late = [c for c in d["customers"] if c["past_due"] > 1]
+    assert late
+    for c in late[:10]:
+        assert abs(sum(c["past_due_by_bucket"].values()) - c["past_due"]) < 0.01 * max(1, c["past_due"])
+    lead = client.get(f"/api/workspaces/{demo_ws['id']}/leaders").json()
+    assert len(lead["customers_ranked"]) >= len(lead["top_customers"])

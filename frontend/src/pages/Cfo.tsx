@@ -3,8 +3,9 @@ import { useApp, exportXlsx } from "../lib/store";
 import { getJSON, qs } from "../lib/api";
 import { useFetch, dimDrill } from "../lib/drills";
 import { money, compact, pct, num, signedText, orderBuckets, bucketColor } from "../lib/format";
-import { HBars, DivBars, LineChart, SplitBar, Empty, type Series } from "../charts/charts";
-import { Card, Kpi, Kpis, Grid2, Loading, ErrorNote, SubH, TableCard, Seg, LinkBtn, SectLabel, openDrill } from "../components/ui";
+import { HBars, DivBars, LineChart, SplitBar, StackedHBars, Empty, type Series, type Part } from "../charts/charts";
+import { useUI } from "../lib/theme";
+import { Card, Kpi, Kpis, Grid2, Loading, ErrorNote, SubH, TableCard, Seg, LinkBtn, SectLabel, TopNPicker, openDrill } from "../components/ui";
 import { DataGrid, col, type Col } from "../components/DataGrid";
 
 type Measure = "open" | "past_due" | "deductions" | "ptp" | "collected_mtd" | "deductions_resolved_mtd";
@@ -29,7 +30,7 @@ const SHORT: Col[] = [col("open", "Total AR"), col("past_due", "Past due"), col(
 const VS: Col[] = [col("open_vs_start", "AR vs month start", "delta"), col("past_due_vs_start", "Past due vs month start", "delta"),
   col("deductions_vs_start", "Disputes vs month start", "delta"), col("ptp_vs_start", "PTP vs month start", "delta")];
 
-/* The CFO view: one business dimension (plant by default) broken down customer by customer — AR, past
+/* The Summary tab: one business dimension (plant by default) broken down customer by customer — AR, past
    due, disputes and promises to pay — with the month's flows, customer trends, movers and promises kept. */
 export function CfoPage() {
   const { ws, asOf, filters, rev, report } = useApp();
@@ -37,6 +38,7 @@ export function CfoPage() {
   const [measure, setMeasure] = useState<Measure>("open");
   const [trendKey, setTrendKey] = useState<TrendKey>("past_due");
   const [picked, setPicked] = useState<string | null>(null);
+  const topN = useUI((s) => s.topN) ?? 10;
   const { data: D, error } = useFetch(() => getJSON(`/api/workspaces/${ws.id}/cfo${qs({
     group, as_of: asOf, filters: filters.length ? filters : null })}`), [ws.id, rev, group]);
 
@@ -52,7 +54,7 @@ export function CfoPage() {
   }, [D, trendKey]);
 
   if (error) return <ErrorNote msg={error} />;
-  if (!D) return <Loading what="the CFO view" />;
+  if (!D) return <Loading what="the summary" />;
   const labels = (report && report.period_labels) || {};
   const lbl = (d: string) => labels[d] || d;
   const G: string = D.group_label;
@@ -91,6 +93,27 @@ export function CfoPage() {
     .sort((a: any, b: any) => b.deductions - a.deductions);
   const since = D.month_start ? `since ${lbl(D.month_start)}` : "";
 
+  // Top N customers by past due (split by aging bucket) and top N groups by open disputes (split by reason)
+  const topPast = D.customers.filter((c: any) => c.past_due > 0.004).sort((a: any, b: any) => b.past_due - a.past_due);
+  const pastBuckets = orderBuckets(Array.from(new Set(topPast.slice(0, topN).flatMap((c: any) => Object.keys(c.past_due_by_bucket || {})))));
+  const pastParts: Part[] = pastBuckets.map((b) => ({ key: `pb:${b}`, label: b, color: bucketColor(b) }));
+  const topPastRows = topPast.map((c: any) => {
+    const r: any = { ...c };
+    for (const b of pastBuckets) r[`pb:${b}`] = (c.past_due_by_bucket || {})[b] || 0;
+    return r;
+  });
+  const topPastCols: Col[] = [col("past_due", "Past due"), ...pastBuckets.map((b) => col(`pb:${b}`, b)), col("pastdue_pct", "Past due % of AR", "pct"),
+    col("open", "Total AR"), col("deductions", "Disputes open"), col("ptp", "Promised to pay"), col("collected_pastdue_mtd", "Past due collected (MTD)")];
+  const topDisp = groups.filter((g) => g.deductions > 0.004).sort((a, b) => b.deductions - a.deductions);
+  const mainReasons = reasons.slice(0, 7);
+  const dispParts: Part[] = [...mainReasons.map((x) => ({ key: `r:${x}`, label: x })),
+    ...(reasons.length > 7 ? [{ key: "r:__other", label: "Other reasons", color: "#9aa0a6" }] : [])];
+  const topDispRows = topDisp.map((g) => {
+    const r: any = dispRows.find((x) => x.name === g.name) || { name: g.name };
+    const other = reasons.slice(7).reduce((t, x) => t + (r[`r:${x}`] || 0), 0);
+    return { ...r, "r:__other": other };
+  });
+
   return (
     <div className="page" data-testid="cfo-page">
       <Card>
@@ -116,6 +139,26 @@ export function CfoPage() {
           tone={T.promise_kept_pct != null && T.promise_kept_pct < 0.6 ? "bad" : T.promise_kept_pct != null ? "good" : undefined} />
         <Kpi label="Collected on a promise (MTD)" value={money(T.collected_on_promise_mtd)} foot={`of ${compact(T.collected_mtd)} collected this month`} />
       </Kpis>
+
+      <SectLabel>Top {topN}</SectLabel>
+      <Card title={`Top ${topN} customers by past due`} testId="cfo-top-pastdue"
+        sub="Each bar is split by how overdue it is. Click a bar for the customer; the table below lists the same customers."
+        actions={<TopNPicker id="cfo-top-n" />}>
+        {topPastRows.length ? <>
+          <StackedHBars rows={topPastRows} parts={pastParts} totalKey="past_due" top={10} onPick={custDrill} />
+          <div className="mt-3"><DataGrid rows={topPastRows.slice(0, topN)} columns={topPastCols} label="Customer" rank onRowClick={custDrill}
+            testId="cfo-top-pastdue-grid" height={Math.min(topN, topPastRows.length) > 12 ? 480 : "auto"} /></div>
+        </> : <Empty>No customer has anything past due.</Empty>}
+      </Card>
+      <Card title={`Top ${topN} ${G.toLowerCase()}s by open disputes, by reason`} testId="cfo-top-disputes"
+        sub={`Each bar is split by dispute reason with its value; the table gives every reason's amount for each ${G.toLowerCase()}.`}
+        actions={<TopNPicker />}>
+        {topDispRows.length ? <>
+          <StackedHBars rows={topDispRows} parts={dispParts} totalKey="deductions" top={10} onPick={(row) => setPicked(row.name)} />
+          <div className="mt-3"><DataGrid rows={topDispRows.slice(0, topN)} columns={dispCols} label={G} rank testId="cfo-top-disputes-grid"
+            height={Math.min(topN, topDispRows.length) > 12 ? 480 : "auto"} /></div>
+        </> : <Empty>No open disputes.</Empty>}
+      </Card>
 
       <SectLabel>{G} by customer</SectLabel>
       <TableCard title={`${mLabel} by ${G.toLowerCase()}`} sub={`Click a bar to see that ${G.toLowerCase()}'s customers. The table has every figure.`}

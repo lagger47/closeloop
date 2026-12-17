@@ -15,6 +15,7 @@ snapshots + a column mapping + an analyst mapping and returns plain JSON-seriali
 from __future__ import annotations
 
 import html as _html
+import io
 import re
 import threading
 from collections import OrderedDict
@@ -1831,7 +1832,7 @@ def _disputes_pack(overall: dict, today: pd.DataFrame, opening: pd.DataFrame, re
     }
 
 
-# ---------------------------------------------------------------- CFO view
+# ---------------------------------------------------------------- Summary view (the CFO questions)
 # One business dimension (plant by default) broken down customer by customer, for every figure a CFO
 # asks about: AR, past due, disputes (deductions) and promises to pay — with the month's flows, how the
 # biggest customers trend over the last 30 days, and whether promises actually turned into cash.
@@ -1845,7 +1846,7 @@ _CFO_KEYS = ["open", "past_due", "deductions", "deductions_items", "ptp", "ptp_c
 
 
 def _stock_frame(today: pd.DataFrame) -> pd.DataFrame:
-    """Per open item: the stock measures the CFO view sums (AR, past due, disputes, promises)."""
+    """Per open item: the stock measures the Summary view sums (AR, past due, disputes, promises)."""
     f = today
     ded = f["type"] == "deduction"
     ptp = f["ptp"] if "ptp" in f.columns else pd.Series(0.0, index=f.index)
@@ -1989,6 +1990,12 @@ def cfo(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst_map: d
         r["groups"] = int((gc.xs(cname, level=1)["items"] > 0).sum()) if cname in gc.index.get_level_values(1) else 0
         customers.append(r)
     customers.sort(key=lambda x: -x["open"])
+    if len(today) and "aging_bucket" in today.columns:
+        late = today[today["past"].abs() > 0.004]
+        by_b = late.groupby([late["customer"].astype(str), late["aging_bucket"].astype(str)])["past"].sum() if len(late) else pd.Series(dtype=float)
+        for c in customers:
+            c["past_due_by_bucket"] = ({str(b): float(v) for b, v in by_b.loc[c["name"]].items() if abs(v) > 0.004}
+                                       if len(by_b) and c["name"] in by_b.index.get_level_values(0) else {})
 
     def movers(key: str, rising: bool) -> list[dict]:
         rows = [c for c in customers if c.get(f"{key}_vs_start") not in (None, 0)]
@@ -2106,6 +2113,7 @@ def leadership(snapshots: list[tuple[str, pd.DataFrame]], mapping: dict, analyst
         "has_plant": present("plant"),
         "customers": customers_all[:top],
         "top_customers": customers_all[:5],
+        "customers_ranked": customers_all[:100],
         "customer_groups": full.get("customer_group", [])[:top],
         "has_customer_group": present("customer_group"),
         "ptp_items": _ptp_items(parsed[as_of], top=1000), "has_ptp": bool(mapping.get("status")),
@@ -2847,3 +2855,46 @@ def to_excel(report: dict, company: str = "", currency: str = "USD") -> bytes:
     wb.save(buf)
     return buf.getvalue()
 
+
+
+def table_to_excel(title: str, columns: list[dict], rows: list[dict], label: str | None = None,
+                   subtitle: str = "") -> bytes:
+    """One on-screen table as a formatted workbook: the same columns, order and number formats."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    fmts = {"money": "#,##0.00", "delta": '+#,##0.00;-#,##0.00;0.00', "pct": "0.0%", "int": "#,##0"}
+    cols = ([{"key": "name", "label": label, "kind": "text"}] if label else []) + \
+        [c for c in columns if isinstance(c, dict) and c.get("key")]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = (re.sub(r"[\\/*?:\[\]]", " ", title or "Table").strip() or "Table")[:31]
+    ws.cell(1, 1, title or "Table").font = Font(bold=True, size=14)
+    if subtitle:
+        ws.cell(2, 1, subtitle).font = Font(color="5B6B82", size=10)
+    head = 4
+    for i, c in enumerate(cols, 1):
+        cell = ws.cell(head, i, str(c.get("label") or c["key"]))
+        cell.fill, cell.font = PatternFill("solid", fgColor="1F3A5F"), Font(color="FFFFFF", bold=True)
+        cell.alignment = Alignment(horizontal="center", wrap_text=True)
+        kind = c.get("kind") or "money"
+        ws.column_dimensions[get_column_letter(i)].width = 30 if kind in ("text", "date") else 17
+    for ri, r in enumerate(rows or [], head + 1):
+        for ci, c in enumerate(cols, 1):
+            kind = c.get("kind") or "money"
+            v = r.get(c["key"]) if isinstance(r, dict) else None
+            if kind in fmts:
+                try:
+                    v = None if v is None or v == "" else float(v)
+                except (TypeError, ValueError):
+                    v = str(v)
+            elif v is not None and not isinstance(v, (int, float, str)):
+                v = str(v)
+            cell = ws.cell(ri, ci, v)
+            if kind in fmts and isinstance(v, float):
+                cell.number_format = fmts[kind]
+    ws.freeze_panes = ws.cell(head + 1, 2 if label else 1)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

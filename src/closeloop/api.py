@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -13,7 +15,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -62,6 +64,57 @@ def downloads_dir() -> Path:
 DATE_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 DATE_IN_NAME_RX = re.compile(r"(\d{4}-\d{2}-\d{2})")
 FILTER_OPS = ("in", "not in", "==", "!=", ">", "<", ">=", "<=", "contains", "startswith")
+
+
+class TableIn(BaseModel):
+    title: str = "Table"
+    subtitle: str = ""
+    label: str | None = None
+    columns: list[dict] = []
+    rows: list[dict] = []
+
+
+class SaveIn(BaseModel):
+    filename: str
+    data_b64: str
+    folder: str | None = None
+
+
+class ExportSettingsIn(BaseModel):
+    mode: str = "ask"          # "ask": a Save-as dialog each time · "folder": always save into `folder`
+    folder: str | None = None
+
+
+SAVE_EXTS = {".csv", ".xlsx", ".html", ".pdf"}
+
+
+def safe_filename(name: str) -> str:
+    """Just a file name (no folders), with characters Windows refuses replaced."""
+    base = re.split(r"[\\/]", str(name or ""))[-1]
+    base = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip().strip(".") or "export"
+    stem, dot, ext = base.rpartition(".")
+    if not dot or f".{ext.lower()}" not in SAVE_EXTS:
+        raise ValueError("Only .csv, .xlsx, .html and .pdf files can be saved.")
+    return base[:150]
+
+
+def writable_dir(folder: str) -> Path:
+    d = Path(os.path.expandvars(os.path.expanduser(folder.strip().strip('"'))))
+    if not d.is_dir():
+        raise ValueError(f"The folder {d} doesn't exist.")
+    if not os.access(d, os.W_OK):
+        raise ValueError(f"You don't have permission to save in {d}. Pick another folder.")
+    return d
+
+
+def unique_path(folder: Path, filename: str) -> Path:
+    target = folder / filename
+    stem, ext = target.stem, target.suffix
+    n = 1
+    while target.exists():
+        target = folder / f"{stem} ({n}){ext}"
+        n += 1
+    return target
 
 
 class WorkspaceIn(BaseModel):
@@ -839,7 +892,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/api/workspaces/{wid}/cfo")
     def cfo(wid: str, group: str = "plant", as_of: str | None = None, filters: str | None = None):
-        """The CFO view: a business dimension (plant by default) broken down customer by customer for
+        """The Summary tab: a business dimension (plant by default) broken down customer by customer for
         AR, past due, disputes and promises to pay, plus customer trends, movers and promises kept."""
         ws_or_404(wid)
         flt = parse_filters(filters)
@@ -858,7 +911,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 raise HTTPException(422, str(exc)) from exc
             except Exception as exc:
                 logger.exception("cfo view failed for %s", wid)
-                raise HTTPException(422, f"Couldn't build the CFO view ({type(exc).__name__}: {exc}).") from exc
+                raise HTTPException(422, f"Couldn't build the summary ({type(exc).__name__}: {exc}).") from exc
             res["currency"] = ws["settings"].get("currency", "USD")
             return res
         return cached_json("cfo", wid, [group, day_key(wid, as_of), flt], produce)
@@ -875,6 +928,75 @@ def create_app(db_path: str | None = None) -> FastAPI:
                     "period_labels": {p: period_label(p) for p in rep["periods"]},
                     "workspace_name": ws.get("name")}
         return cached_json("leaders", wid, [day_key(wid, as_of)], produce)
+
+    # ------------------------------------------------------------ exports: any table, saved anywhere
+    def export_dir() -> Path:
+        """Where exports go when the user isn't asked each time: their chosen folder, else Downloads."""
+        folder = store.get_meta("export_folder")
+        if folder:
+            try:
+                return writable_dir(folder)
+            except ValueError:
+                pass
+        return downloads_dir()
+
+    def json_only(request: Request) -> None:
+        # a JSON body forces a CORS preflight, so no other website can make this local app write files
+        if not request.headers.get("content-type", "").lower().startswith("application/json"):
+            raise HTTPException(415, "Send JSON.")
+
+    @app.get("/api/export-settings")
+    def get_export_settings():
+        return {"mode": store.get_meta("export_mode") or "ask", "folder": store.get_meta("export_folder") or "",
+                "default_folder": str(downloads_dir())}
+
+    @app.put("/api/export-settings")
+    def put_export_settings(body: ExportSettingsIn, request: Request):
+        json_only(request)
+        if body.mode not in ("ask", "folder"):
+            raise HTTPException(422, "mode must be 'ask' or 'folder'")
+        folder = ""
+        if body.folder and body.folder.strip():
+            try:
+                folder = str(writable_dir(body.folder))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        if body.mode == "folder" and not folder:
+            folder = str(downloads_dir())
+        store.set_meta("export_mode", body.mode)
+        store.set_meta("export_folder", folder)
+        return get_export_settings()
+
+    @app.post("/api/table.xlsx")
+    def table_xlsx(body: TableIn, request: Request):
+        """The table on screen (as sorted and filtered) as a formatted Excel workbook."""
+        json_only(request)
+        if len(body.rows) > 500_000:
+            raise HTTPException(413, "That table is too large to export.")
+        data = ar.table_to_excel(body.title, body.columns, body.rows, body.label, body.subtitle)
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    @app.post("/api/files/save")
+    def save_file(body: SaveIn, request: Request):
+        """Write an export into a folder on this computer: the one given, else the chosen export folder,
+        else Downloads. Used when the window can't show a Save-as dialog."""
+        json_only(request)
+        try:
+            name = safe_filename(body.filename)
+            folder = writable_dir(body.folder) if body.folder else export_dir()
+            data = base64.b64decode(body.data_b64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if len(data) > 200 * 1024 * 1024:
+            raise HTTPException(413, "That file is too large.")
+        target = unique_path(folder, name)
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            raise HTTPException(500, f"Couldn't save to {folder} ({exc.strerror or exc}). "
+                                     "Pick another folder under Export › Where to save.") from exc
+        store.set_meta("last_export_dir", str(target.parent))
+        return {"saved": True, "path": str(target), "folder": str(target.parent), "filename": target.name}
 
     @app.get("/api/workspaces/{wid}/export.xlsx")
     def export_xlsx(wid: str, as_of: str | None = None, dimension: str | None = None, filters: str | None = None):
@@ -896,7 +1018,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         data = ar.to_excel(rep, company, ws["settings"].get("currency", "USD"))
         name = re.sub(r"[^A-Za-z0-9]+", "_", ws["name"]).strip("_") or "ar"
         filename = f'{name}_AR_leadership_{rep["as_of"]}.xlsx'
-        target = downloads_dir() / filename
+        target = unique_path(export_dir(), filename)
         try:
             target.write_bytes(data)
         except OSError as exc:

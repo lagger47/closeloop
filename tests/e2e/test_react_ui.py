@@ -167,6 +167,7 @@ def test_cfo_view_plant_by_customer_switches_group_and_drills(page, server):
     head = page.locator('[data-testid="cfo-customers"] h3').inner_text()
     # click the second plant's bar → its customers replace the first plant's
     chart = page.locator(".chart-hbars").first
+    chart.scroll_into_view_if_needed()
     box = chart.bounding_box()
     page.mouse.click(box["x"] + 230, box["y"] + 18 + 31)
     page.wait_for_function(f"() => document.querySelector('[data-testid=cfo-customers] h3').innerText !== {head!r}")
@@ -178,4 +179,59 @@ def test_cfo_view_plant_by_customer_switches_group_and_drills(page, server):
     page.keyboard.press("Escape")
     page.select_option("#cfo-group", "region")
     page.wait_for_selector("text=Total AR by region")
+    assert page._cl_errors == []
+
+
+def test_table_exports_save_to_the_chosen_folder_and_top_n_picker(page, server, tmp_path):
+    import requests
+
+    _open_demo(page, server)
+    # "Where to save…" → always save into one folder
+    page.click("#btn-export")
+    page.click("#exp-where")
+    page.wait_for_selector("#modal-where[open]")
+    page.locator('#modal-where input[name="where"]').nth(1).check()
+    page.fill("#where-folder", str(tmp_path))
+    page.click("#where-save")
+    page.wait_for_selector("text=Exports will be saved to")
+    # a chart card's table → CSV and Excel land in that folder
+    _tab(page, "collections")
+    page.locator('[data-testid="table-card"]').first.locator("[data-table]").click()
+    page.wait_for_selector('[data-testid="modal-grid"] .ag-row')
+    page.click("[data-table-csv]")
+    page.wait_for_selector("text=Saved ")
+    page.click("[data-table-xlsx]")
+    page.wait_for_function("() => document.querySelectorAll('.toast').length >= 2 || true")
+    for _ in range(100):
+        if len(list(tmp_path.glob("*.xlsx"))) >= 1 and len(list(tmp_path.glob("*.csv"))) >= 1:
+            break
+        time.sleep(0.1)
+    csvs, xlsxs = list(tmp_path.glob("*.csv")), list(tmp_path.glob("*.xlsx"))
+    assert csvs and xlsxs
+    assert csvs[0].read_text(encoding="utf-8-sig").count("\n") >= 2
+    page.keyboard.press("Escape")
+    # the whole report goes to the same folder
+    page.click("#btn-export")
+    page.click("#exp-xlsx")
+    for _ in range(150):
+        if len(list(tmp_path.glob("*leadership*.xlsx"))):
+            break
+        time.sleep(0.1)
+    assert list(tmp_path.glob("*leadership*.xlsx"))
+    requests.put(server + "/api/export-settings", json={"mode": "ask"}, timeout=10)
+
+    # Show top N: the summary's top-past-due table follows the picker
+    _tab(page, "cfo")
+    page.wait_for_selector('[data-testid="cfo-top-pastdue"]')
+    grid_rows = ("new Set([...document.querySelectorAll('[data-testid=cfo-top-pastdue-grid] .ag-row[row-index]')]"
+                 ".map(e => e.getAttribute('row-index'))).size")
+    page.select_option("#top-n", "5")
+    page.wait_for_function(f"() => {grid_rows} === 5", timeout=15000)
+    assert "Top 5 customers by past due" in page.locator('[data-testid="cfo-top-pastdue"] h3').inner_text()
+    page.select_option("#top-n", "other")
+    page.fill("#top-n", "7")
+    page.keyboard.press("Enter")
+    page.wait_for_function(f"() => {grid_rows} === 7", timeout=15000)
+    assert page.locator('[data-testid="cfo-top-disputes"] .chart-stacked').count() == 1
+    page.select_option("#top-n", "10")
     assert page._cl_errors == []

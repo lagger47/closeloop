@@ -67,16 +67,19 @@ Open the app, click **Load demo data** to explore the demo portfolio, or **New p
 docker build -t closeloop . && docker run -p 8000:8000 -v closeloop-data:/data closeloop
 ```
 
-## The CFO view
+## The Summary tab
 
 One tab for the questions a CFO asks, all taken from the same daily global AR report:
 
+- **Top N lists** (pick 5, 6, 10, 15 or any number with *Show top*): the top customers by past due, split by how overdue, and the top plants by open disputes, split by dispute reason with each value.
 - **Every plant, customer by customer** (or region, BU, country, customer group, any mapped dimension). Shows Total AR, past due, open disputes, disputes resolved this month, promises to pay and cash collected this month. Click a plant's bar to list its customers.
 - **Disputes by plant and reason**, and the customers with the most in dispute.
 - **Promises to pay by plant and aging bucket**. Also tracks **promises kept**: how much of what was promised on the month's opening book has been paid since. Plus the cash **collected on a promise** this month.
 - **Customer trends.** The biggest customers' AR, past due, disputes and promises day by day. Includes the biggest movers since the month start.
 
-Every card opens its full table, which you can export to CSV or Excel. Filters and the day picker apply here as everywhere else.
+Every card opens its full table, which you can export to CSV or Excel.
+
+**Saving exports:** by default every export (the full report, or any table's CSV / Excel) asks where to save it. Under **Export › Where to save…** you can instead pick a folder that every export goes straight into. Filters and the day picker apply here as everywhere else.
 
 ## How your file is read
 

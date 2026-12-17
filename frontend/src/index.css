@@ -204,7 +204,7 @@
 .menu-pop a, .menu-pop button { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; color: var(--ink); text-decoration: none; font-weight: 550; font-size: 13.5px; border: 0; background: none; }
 .menu-pop a:hover, .menu-pop button:hover { background: var(--sunken); }
 .menu-pop small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
-dialog.modal { border: 1px solid var(--line); border-radius: 16px; padding: 22px 24px; width: min(460px, calc(100vw - 32px)); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop); }
+dialog.modal { margin: auto; border: 1px solid var(--line); border-radius: 16px; padding: 22px 24px; width: min(460px, calc(100vw - 32px)); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop); }
 dialog.modal::backdrop { background: rgba(10, 14, 20, .45); }
 
 /* ----------------------------------------------------------------------------- content bits */
@@ -243,3 +243,6 @@ table.plain td.r, table.plain th.r { text-align: right; }
   .topbar { margin: 0 -14px; padding: 12px 14px 8px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+.input { height: 34px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; background: var(--surface); color: var(--ink); font-size: 13.5px; }
+.input:disabled { opacity: .55; }
